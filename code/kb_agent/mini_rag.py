@@ -14,7 +14,11 @@ import sys
 
 # ---------------- 第 0 段:路径与配置 ----------------
 ROOT = os.path.dirname(os.path.abspath(__file__))
-DOCS_DIR = os.path.join(ROOT, '..', 'week1_demo', 'data', 'docs')   # 复用 W1 的两份医学资料
+# 本地补丁:全局 HF_HOME 可能指向无权限目录(实测 D:\opencode\cache 拒绝访问),
+# 这里固定到项目内缓存,并默认走 hf-mirror 镜像(HuggingFace 直连会被墙)。
+os.environ.setdefault("HF_HOME", os.path.join(ROOT, '..', '..', 'env', 'hf-cache'))
+os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+DOCS_DIR = os.environ.get('RAG_DOCS_DIR') or os.path.join(ROOT, '..', '..', 'corpus', 'text')  # 真实指南语料(按页txt)
 sys.path.insert(0, os.path.join(ROOT, '..', 'week1_demo'))          # 借用 W1 的 .env/大模型连接代码
 
 from agent.config import load_config          # noqa: E402  读 API Key
