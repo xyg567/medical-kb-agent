@@ -17,6 +17,7 @@ import sys
 import re
 import math
 import json
+import time
 import urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -53,6 +54,7 @@ INTENTS = {
 PROMPT = """你是医学科研助手。只依据下面编号的资料段落回答问题,并在引用处标注 [编号]。
 资料里没有的内容,直接回答"资料未提及",禁止编造。
 当前问题类型:{intent},请侧重这类信息组织回答。
+回答要简洁:先给结论,再用要点列出关键信息,总字数控制在 300 字以内。
 
 资料:
 {passages}
@@ -288,7 +290,20 @@ def stream_complete(cfg, messages):
                  "x-opencode-session": getattr(cfg, "session_id", "") or "med-agent-default"},
         method="POST",
     )
-    resp = urllib.request.urlopen(req, timeout=cfg.timeout)
+    resp = None
+    last = None
+    for attempt in range(3):
+        try:
+            resp = urllib.request.urlopen(req, timeout=cfg.timeout)
+            break
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            raise
+    if resp is None:
+        raise last
     for raw in resp:
         line = raw.decode("utf-8", errors="ignore").strip()
         if not line.startswith("data:"):
