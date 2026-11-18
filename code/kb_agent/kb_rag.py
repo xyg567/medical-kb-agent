@@ -31,7 +31,7 @@ os.environ['TEMP'] = os.path.join(ROOT, '..', '..', 'env', 'tmp')
 from agent.config import load_config          # noqa: E402
 from agent.llm import OpenAICompatLLM         # noqa: E402
 
-os.environ.setdefault('HF_HOME', os.path.join(ROOT, '..', '..', 'env', 'hf-cache'))
+os.environ['HF_HOME'] = os.path.join(ROOT, '..', '..', 'env', 'hf-cache')  # 强制覆盖,系统默认指向损坏的 D:\opencode\cache
 os.environ.setdefault('HF_ENDPOINT', 'https://hf-mirror.com')
 
 CHUNK_SIZE = 160
