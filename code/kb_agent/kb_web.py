@@ -56,14 +56,19 @@ button{padding:10px 18px;background:#2563eb;color:#fff;border:0;border-radius:8p
 <input type="file" id="f" accept=".pdf" /><button onclick="up()">上传</button>
 <span id="upstat"></span></div>
 <script>
+let hist=[];
 async function ask(){
  const q=document.getElementById('q').value;if(!q)return;
  document.getElementById('ans').textContent='检索中...';
- const r=await fetch('/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})});
+ const r=await fetch('/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist})});
  const j=await r.json();
  document.getElementById('ans').textContent=j.answer;
  document.getElementById('meta').innerHTML='意图:'+j.intent+(j.refused?' · 拒答':'')+
+   (j.rewritten&&j.rewritten!==q?' · 已改写:'+j.rewritten:'')+
    '<br>'+(j.sources||[]).map(s=>'<div class="src">↳ <a href="/page/'+encodeURIComponent(s.source)+'/'+s.page+'" target="_blank">第'+(s.page||'?')+'页</a> '+s.chunk_id+'</div>').join('');
+ hist.push({role:'user',content:q},{role:'assistant',content:j.answer});
+ if(hist.length>6)hist=hist.slice(-6);
+ document.getElementById('q').value='';
 }
 async function up(){
  const f=document.getElementById('f').files[0];if(!f)return;
@@ -84,10 +89,11 @@ def index():
 def ask():
     data = request.get_json(force=True)
     question = str(data.get('question', '')).strip()[:500]
+    history = data.get('history') or []
     if not question:
         return jsonify({'error': 'EMPTY_QUESTION'}), 400
     t0 = time.time()
-    r = kb_rag.answer(MODEL, LLM, question, COLLECTION)
+    r = kb_rag.answer_with_history(MODEL, LLM, question, history, COLLECTION)
     r['ms'] = int((time.time() - t0) * 1000)
     return jsonify(r)
 

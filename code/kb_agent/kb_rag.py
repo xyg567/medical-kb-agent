@@ -60,6 +60,13 @@ PROMPT = """你是医学科研助手。只依据下面编号的资料段落回�
 问题:{question}
 回答:"""
 
+REWRITE_PROMPT = """把用户的追问改写成独立的完整问题(把省略的主语、指代补全)。
+对话历史:
+{history}
+
+用户追问: {question}
+改写后问题:"""
+
 
 def load_model():
     from sentence_transformers import SentenceTransformer
@@ -196,6 +203,25 @@ def answer(model, llm, question, collection):
     sources = [{"chunk_id": m["chunk_id"], "source": m["source"], "page": m.get("page")} for m in metas]
     return {"answer": reply.get("content", ""), "intent": intent,
             "intent_score": round(intent_score, 3), "refused": False, "sources": sources}
+
+
+def rewrite(model, llm, question, history):
+    """把追问改写成独立完整问题(补全省略的主语/指代)。无历史或离线则原样返回。"""
+    if not history or llm is None:
+        return question
+    hist = "\n".join(f"{h.get('role', '')}: {h.get('content', '')}" for h in history[-6:])
+    prompt = REWRITE_PROMPT.format(history=hist, question=question)
+    reply = llm.complete([{"role": "user", "content": prompt}], tools=[])
+    out = (reply.get("content") or "").strip()
+    return out or question
+
+
+def answer_with_history(model, llm, question, history, collection):
+    """多轮入口:先改写,再走单轮 answer。返回结果里附带 rewritten 字段便于调试。"""
+    q = rewrite(model, llm, question, history)
+    r = answer(model, llm, q, collection)
+    r["rewritten"] = q
+    return r
 
 
 def main():
