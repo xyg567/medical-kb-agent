@@ -16,6 +16,8 @@ import os
 import sys
 import re
 import math
+import json
+import urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CORPUS_DIR = os.path.join(ROOT, '..', '..', 'corpus', 'text')
@@ -241,7 +243,8 @@ class Retriever:
         return docs, metas, top_sim
 
 
-def answer(model, llm, question, retriever):
+def prepare(model, question, retriever):
+    """分类 + 检索 + 拒答判定 + 拼 prompt(不调大模型)。answer 与 answer_stream 共用。"""
     intent, intent_score = classify(model, question)
     docs, metas, top_sim = retriever.retrieve(question, TOP_K)
 
@@ -250,17 +253,70 @@ def answer(model, llm, question, retriever):
     if top_sim < MIN_SCORE or overlap == 0:
         reason = (f"最高相似度 {top_sim:.2f} 低于阈值 {MIN_SCORE}"
                   if top_sim < MIN_SCORE else "检索到的段落与问题无共同词")
-        return {"answer": f"资料未提及({reason}。\n"
-                          f"本知识库覆盖:乳腺癌/肺癌/鼻咽癌指南、BI-RADS 图谱。",
-                "intent": intent, "intent_score": intent_score, "refused": True, "sources": []}
+        return {"refused": True,
+                "answer": f"资料未提及({reason}。\n本知识库覆盖:乳腺癌/肺癌/鼻咽癌指南、BI-RADS 图谱。",
+                "intent": intent, "intent_score": round(intent_score, 3), "sources": []}
     passages = "\n".join(
         f"[{i+1}] (第{m.get('page')}页) {d}" for i, (d, m) in enumerate(zip(docs, metas))
     )
     prompt = PROMPT.format(intent=intent, passages=passages, question=question)
-    reply = llm.complete([{"role": "user", "content": prompt}], tools=[])
     sources = [{"chunk_id": m["chunk_id"], "source": m["source"], "page": m.get("page")} for m in metas]
-    return {"answer": reply.get("content", ""), "intent": intent,
-            "intent_score": round(intent_score, 3), "refused": False, "sources": sources}
+    return {"refused": False, "prompt": prompt, "intent": intent,
+            "intent_score": round(intent_score, 3), "sources": sources}
+
+
+def answer(model, llm, question, retriever):
+    p = prepare(model, question, retriever)
+    if p["refused"]:
+        return {"answer": p["answer"], "intent": p["intent"],
+                "intent_score": p["intent_score"], "refused": True, "sources": []}
+    reply = llm.complete([{"role": "user", "content": p["prompt"]}], tools=[])
+    return {"answer": reply.get("content", ""), "intent": p["intent"],
+            "intent_score": p["intent_score"], "refused": False, "sources": p["sources"]}
+
+
+def stream_complete(cfg, messages):
+    """OpenAI 兼容接口的流式调用,逐段 yield 增量文本。"""
+    body = {"model": cfg.model, "messages": messages, "stream": True, "temperature": 0.2}
+    req = urllib.request.Request(
+        cfg.base_url + "/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {cfg.api_key}",
+                 "User-Agent": "med-kb/1.0",
+                 "Accept": "application/json",
+                 "x-opencode-session": getattr(cfg, "session_id", "") or "med-agent-default"},
+        method="POST",
+    )
+    resp = urllib.request.urlopen(req, timeout=cfg.timeout)
+    for raw in resp:
+        line = raw.decode("utf-8", errors="ignore").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            chunk = json.loads(data)
+            delta = chunk["choices"][0]["delta"].get("content")
+            if delta:
+                yield delta
+        except Exception:
+            continue
+
+
+def answer_stream(model, cfg, question, retriever):
+    """流式回答:先 yield meta(sources/intent),再逐 token yield 正文。"""
+    p = prepare(model, question, retriever)
+    if p["refused"]:
+        yield json.dumps({"type": "meta", "intent": p["intent"], "refused": True,
+                          "sources": [], "answer": p["answer"]}, ensure_ascii=False)
+        return
+    yield json.dumps({"type": "meta", "intent": p["intent"], "refused": False,
+                      "sources": p["sources"]}, ensure_ascii=False)
+    for tok in stream_complete(cfg, [{"role": "user", "content": p["prompt"]}]):
+        yield json.dumps({"type": "token", "content": tok}, ensure_ascii=False)
+    yield json.dumps({"type": "done"}, ensure_ascii=False)
 
 
 def rewrite(model, llm, question, history):

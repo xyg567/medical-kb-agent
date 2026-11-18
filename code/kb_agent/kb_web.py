@@ -18,7 +18,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 import kb_rag  # noqa: E402
 
-from flask import Flask, request, jsonify, send_from_directory  # noqa: E402
+from flask import Flask, request, jsonify, send_from_directory, Response  # noqa: E402
 
 app = Flask(__name__, static_folder='web_assets', static_url_path='/static')
 
@@ -37,6 +37,7 @@ def run_llm():
 
 
 LLM = run_llm()
+CFG = kb_rag.load_config(os.path.join(ROOT, '..', 'week1_demo'))
 
 INDEX_HTML = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -87,14 +88,24 @@ function openPage(src,pg){document.getElementById('mi').src='/page/'+encodeURICo
 async function ask(){if(busy)return;const q=document.getElementById('q').value.trim();if(!q)return;
  add('user',md(q));document.getElementById('q').value='';busy=true;
  const w=add('bot','<span class="spin"></span>正在检索…');
- try{const r=await fetch('/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist})});
-  const j=await r.json();
-  const intent='<span class="intent">意图:'+j.intent+(j.rewritten&&j.rewritten!==q?' · 改写:'+j.rewritten:'')+'</span><br>';
-  w.innerHTML=intent+md(j.answer||'(空)');
-  if(j.sources&&j.sources.length){const s=document.createElement('div');s.className='srcs';
-   j.sources.forEach(x=>{const a=document.createElement('span');a.className='src';a.textContent='第'+(x.page||'?')+'页';
+ let txt='',meta=null;
+ try{
+  const r=await fetch('/ask/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist})});
+  const reader=r.body.getReader();const dec=new TextDecoder();let buf='';
+  while(true){const {done,value}=await reader.read();if(done)break;buf+=dec.decode(value,{stream:true});
+   let i;while((i=buf.indexOf('\n\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+2);
+    if(!line.startsWith('data:'))continue;
+    let ev;try{ev=JSON.parse(line.slice(5).trim())}catch(e){continue}
+    if(ev.type==='meta'){meta=ev;const it='<span class="intent">意图:'+ev.intent+(ev.refused?' · 拒答':'')+'</span><br>';
+      w.innerHTML=it+(ev.refused?md(ev.answer||''):'');}
+    else if(ev.type==='token'){txt+=ev.content;w.innerHTML='<span class="intent">意图:'+(meta?meta.intent:'')+'</span><br>'+md(txt)}
+    else if(ev.type==='done'){w.innerHTML='<span class="intent">意图:'+(meta?meta.intent:'')+'</span><br>'+md(txt)}
+   }
+  }
+  if(meta&&!meta.refused&&meta.sources&&meta.sources.length){const s=document.createElement('div');s.className='srcs';
+   meta.sources.forEach(x=>{const a=document.createElement('span');a.className='src';a.textContent='第'+(x.page||'?')+'页';
     a.onclick=()=>openPage(x.source,x.page);s.appendChild(a)});w.appendChild(s)}
-  hist.push({role:'user',content:q},{role:'assistant',content:j.answer});if(hist.length>6)hist=hist.slice(-6);
+  hist.push({role:'user',content:q},{role:'assistant',content:txt});if(hist.length>6)hist=hist.slice(-6);
  }catch(e){w.innerHTML='<span style="color:#f87171">请求失败:'+e+'</span>'}busy=false}
 function wipe(){hist=[];document.getElementById('chat').innerHTML='';add('bot','<span class="intent">新对话</span><br>你好，我是医疗知识库助手。上传指南后，问它「乳腺癌的内分泌治疗」这类问题，我会给出带页码出处的回答。')}
 async function up(){const f=document.getElementById('f');if(!f||!f.files[0])return;
@@ -128,6 +139,27 @@ def ask():
     r = kb_rag.answer_with_history(MODEL, LLM, question, history, RETRIEVER)
     r['ms'] = int((time.time() - t0) * 1000)
     return jsonify(r)
+
+
+@app.route('/ask/stream', methods=['POST'])
+def ask_stream():
+    data = request.get_json(force=True)
+    question = str(data.get('question', '')).strip()[:500]
+    history = data.get('history') or []
+    if not question:
+        return jsonify({'error': 'EMPTY_QUESTION'}), 400
+    q = kb_rag.rewrite(MODEL, LLM, question, history) if history else question
+
+    def gen():
+        try:
+            for evt in kb_rag.answer_stream(MODEL, CFG, q, RETRIEVER):
+                yield 'data: ' + evt + '\n\n'
+        except Exception as e:
+            yield 'data: ' + json.dumps({"type": "token", "content": f"\n[流式异常:{e}]"},
+                                        ensure_ascii=False) + '\n\n'
+            yield 'data: ' + json.dumps({"type": "done"}, ensure_ascii=False) + '\n\n'
+    return Response(gen(), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
 
 @app.route('/page/<path:source>/<int:page>')
