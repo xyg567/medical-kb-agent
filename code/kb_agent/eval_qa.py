@@ -38,14 +38,14 @@ OUT_DOMAIN = [
 
 def main():
     model = kb_rag.load_model()
-    col = kb_rag.get_collection()
+    ret = kb_rag.Retriever(model, kb_rag.get_collection())
     cfg = kb_rag.load_config(os.path.join(ROOT, '..', 'week1_demo'))
     llm = kb_rag.OpenAICompatLLM(cfg) if cfg.configured else None
 
     hit, miss = 0, 0
     print('=== 资料内 12 题(答出=命中) ===')
     for q in IN_DOMAIN:
-        r = kb_rag.answer(model, llm, q, col)
+        r = kb_rag.answer(model, llm, q, ret)
         ok = not r['refused']
         hit += ok; miss += (not ok)
         print(f"[{'命中' if ok else '漏答'}] {q}  意图={r['intent']}")
@@ -54,7 +54,7 @@ def main():
     cor, wrong = 0, 0
     print('\n=== 资料外 3 题(拒答=正确) ===')
     for q in OUT_DOMAIN:
-        r = kb_rag.answer(model, llm, q, col)
+        r = kb_rag.answer(model, llm, q, ret)
         ok = r['refused']
         cor += ok; wrong += (not ok)
         print(f"[{'拒答' if ok else '误答'}] {q}")

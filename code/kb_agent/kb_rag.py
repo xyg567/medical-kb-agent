@@ -1,21 +1,21 @@
 # -*- coding: utf-8 -*-
-"""kb_rag.py — 第三周知识库引擎 v2(Chroma 向量库 + 意图分类 + 页码溯源 + 拒答)
+"""kb_rag.py — 知识库引擎 v3(混合检索:向量+BM25 融合、意图分类、页码溯源、拒答、多轮)
 
 数据流:
     corpus\text\*.txt(每页一个文件,文件名带页码)
       → 切块(chunk_id = 文件名#块号,文件名含页码 → 溯源到页)
-      → bge 编码 → 存入 Chroma(metadata: source / page / chunk_id)
-   提问 → 意图分类(6 类,示例句余弦) → Chroma 检索 top_k
-      → 最高分 < 阈值 → 拒答;否则拼 prompt(含意图提示)→ 大模型 → 带 [编号] 回答
+      → bge 编码 → Chroma(向量) + 内存 BM25(关键词) 双索引
+   提问 → 意图分类(6 类) → 混合检索(向量 cosine + BM25 双路 → RRF 融合)
+      → 词面校验/相似度阈值 → 拒答或拼 prompt → 大模型 → 带 [编号] 回答
 
 用法:
-    python kb_rag.py ingest                 # 建库(幂等:先清再灌)
+    python kb_rag.py ingest                 # 建库
     python kb_rag.py "乳腺癌的内分泌治疗"    # 问答
 """
 import os
 import sys
 import re
-import time
+import math
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CORPUS_DIR = os.path.join(ROOT, '..', '..', 'corpus', 'text')
@@ -29,18 +29,16 @@ os.environ['TEMP'] = os.path.join(ROOT, '..', '..', 'env', 'tmp')
 from agent.config import load_config          # noqa: E402
 from agent.llm import OpenAICompatLLM         # noqa: E402
 
-# HuggingFace 缓存与镜像(权限坑 + 墙,修过的)
 os.environ.setdefault('HF_HOME', os.path.join(ROOT, '..', '..', 'env', 'hf-cache'))
 os.environ.setdefault('HF_ENDPOINT', 'https://hf-mirror.com')
 
 CHUNK_SIZE = 160
 CHUNK_OVERLAP = 30
 TOP_K = 5
-MIN_SCORE = 0.40      # 相似度低于它 = 语料里没有,要拒答
-INTENT_FLOOR = 0.45   # 分类置信低于它 = 开放问题,走通用检索(不硬塞意图)
+MIN_SCORE = 0.40      # 向量相似度低于它 → 拒答
+INTENT_FLOOR = 0.45   # 分类置信低于它 → 开放问题
 COLLECTION = 'medkb'
 
-# 意图分类:每类 3 句示例(零训练成本,靠余弦相似度)
 INTENTS = {
     '症状':    ['乳腺癌的症状有哪些', '鼻咽癌有什么临床表现', '肺癌早期症状'],
     '治疗':    ['乳腺癌怎么治疗', '鼻咽癌的治疗方案', '肺癌的靶向治疗'],
@@ -74,7 +72,6 @@ def load_model():
 
 
 def chunk_page(text, source, page):
-    """一页文本切成若干块。chunk_id = 文件名#块号(文件名本身含页码)。"""
     text = re.sub(r'\s+', '', text)
     step = CHUNK_SIZE - CHUNK_OVERLAP
     out = []
@@ -82,8 +79,7 @@ def chunk_page(text, source, page):
         seg = text[i:i + CHUNK_SIZE]
         if len(seg) < 20:
             continue
-        cid = f"{source}#{i // step}"
-        out.append((cid, seg))
+        out.append((f"{source}#{i // step}", seg))
         if i + CHUNK_SIZE >= len(text):
             break
     return out
@@ -97,13 +93,12 @@ def get_collection():
 
 
 def ingest(model=None):
-    """把 corpus\text 全部页切块编码,清空后重建 Chroma 集合。"""
     import chromadb
     model = model or load_model()
     pages = sorted(f for f in os.listdir(CORPUS_DIR) if f.endswith('.txt'))
-    docs, metas, ids, embs = [], [], [], []
+    docs, metas, ids = [], [], []
     for fname in pages:
-        source = fname[:-4]  # 去掉 .txt,保留"文件名_p页码"
+        source = fname[:-4]
         m = re.match(r'(.+)_p(\d{3})$', source)
         page = int(m.group(2)) if m else None
         text = open(os.path.join(CORPUS_DIR, fname), encoding='utf-8').read()
@@ -111,7 +106,6 @@ def ingest(model=None):
             docs.append(seg)
             metas.append({"source": source, "page": page, "chunk_id": cid})
             ids.append(cid)
-            embs.append(None)  # 下面统一编码,先占位
     print(f"切块完成:共 {len(docs)} 块,开始编码...", flush=True)
     vecs = model.encode(docs, normalize_embeddings=True, show_progress_bar=True).tolist()
 
@@ -122,7 +116,6 @@ def ingest(model=None):
     except Exception:
         pass
     col = client.create_collection(COLLECTION, metadata={"hnsw:space": "cosine"})
-    # 分批入库,避免单次请求过大
     B = 1000
     for i in range(0, len(docs), B):
         col.add(ids=ids[i:i + B], documents=docs[i:i + B],
@@ -132,8 +125,6 @@ def ingest(model=None):
 
 
 def add_source(model, collection, stem):
-    """增量入库:只切分编码某一份文档(文件名前缀)的页面,追加到现有集合。
-    上传新 PDF 后用它,不用重编全库。"""
     pages = sorted(f for f in os.listdir(CORPUS_DIR)
                    if f.startswith(stem) and f.endswith('.txt'))
     docs, metas, ids = [], [], []
@@ -155,7 +146,6 @@ def add_source(model, collection, stem):
 
 
 def classify(model, question):
-    """6 类意图里挑最像的一类。返回 (intent, score)。置信低于 INTENT_FLOOR 归开放问题。"""
     examples = [(label, ex) for label, exs in INTENTS.items() for ex in exs]
     vecs = model.encode([question] + [e for _, e in examples], normalize_embeddings=True)
     q = vecs[0]
@@ -171,27 +161,95 @@ def classify(model, question):
 
 
 def _bigrams(s):
-    """中文二字词集合,用于"问题与检索块是否有共同词"的词面校验。"""
     s = re.sub(r'[^\u4e00-\u9fffA-Za-z0-9]', '', s)
     return {s[i:i + 2] for i in range(len(s) - 1)} if len(s) >= 2 else set()
 
 
-def answer(model, llm, question, collection):
-    intent, intent_score = classify(model, question)
-    q_vec = model.encode([question], normalize_embeddings=True)[0].tolist()
-    res = collection.query(query_embeddings=[q_vec], n_results=TOP_K,
-                           include=["documents", "metadatas", "distances"])
-    docs = res["documents"][0]
-    metas = res["metadatas"][0]
-    dists = res["distances"][0]
-    top_score = 1 - dists[0]  # cosine 距离 → 相似度
+def _bigram_counts(s):
+    s = re.sub(r'[^\u4e00-\u9fffA-Za-z0-9]', '', s)
+    cnt = {}
+    for i in range(len(s) - 1):
+        g = s[i:i + 2]
+        cnt[g] = cnt.get(g, 0) + 1
+    return cnt
 
-    # 词面校验:问题里没有任何一个"二字词"出现在检索块里 → 说明答不了,直接拒
+
+class BM25Index:
+    """中文 BM25(二字词作 token,零依赖)。关键词检索一路。"""
+    def __init__(self, docs):
+        self.docs = docs
+        self.N = len(docs)
+        self.doc_counts = []
+        self.df = {}
+        for d in docs:
+            cnt = _bigram_counts(d)
+            self.doc_counts.append(cnt)
+            for g in cnt:
+                self.df[g] = self.df.get(g, 0) + 1
+        self.avgdl = sum(len(d) for d in docs) / max(self.N, 1)
+        self.k1, self.b = 1.5, 0.75
+
+    def _idf(self, g):
+        return math.log((self.N - self.df[g] + 0.5) / (self.df[g] + 0.5) + 1)
+
+    def score(self, query, i):
+        cnt = self.doc_counts[i]
+        dl = len(self.docs[i])
+        s = 0.0
+        for g in _bigram_counts(query):
+            if g in self.df:
+                tf = cnt.get(g, 0)
+                s += self._idf(g) * tf * (self.k1 + 1) / (tf + self.k1 * (1 - self.b + self.b * dl / self.avgdl))
+        return s
+
+
+class Retriever:
+    """双路检索器:向量(Chroma)+ 关键词(BM25),RRF 融合。"""
+    def __init__(self, model, collection):
+        self.model = model
+        self.col = collection
+        data = collection.get(include=["documents", "metadatas"])
+        self.docs = data["documents"]
+        self.metas = data["metadatas"]
+        self.id_to_idx = {m["chunk_id"]: i for i, m in enumerate(self.metas)}
+        self.bm25 = BM25Index(self.docs)
+
+    def retrieve(self, question, top_k=TOP_K, hybrid=True):
+        q_vec = self.model.encode([question], normalize_embeddings=True)[0].tolist()
+        vr = self.col.query(query_embeddings=[q_vec], n_results=top_k * 3,
+                            include=["metadatas", "distances"])
+        v_metas = vr["metadatas"][0]
+        v_dists = vr["distances"][0]
+        top_sim = 1 - v_dists[0] if v_dists else 0.0
+
+        if not hybrid:
+            return ([self.docs[self.id_to_idx[m["chunk_id"]]] for m in v_metas[:top_k]],
+                    v_metas[:top_k], top_sim)
+
+        bm = sorted(((self.bm25.score(question, i), i) for i in range(len(self.docs))),
+                    key=lambda x: -x[0])[:top_k * 3]
+        rrf = {}
+        for rank, m in enumerate(v_metas):
+            idx = self.id_to_idx.get(m["chunk_id"])
+            if idx is not None:
+                rrf[idx] = rrf.get(idx, 0) + 1 / (60 + rank + 1)
+        for rank, (_, i) in enumerate(bm):
+            rrf[i] = rrf.get(i, 0) + 1 / (60 + rank + 1)
+        order = sorted(rrf.items(), key=lambda x: -x[1])[:top_k]
+        docs = [self.docs[i] for i, _ in order]
+        metas = [self.metas[i] for i, _ in order]
+        return docs, metas, top_sim
+
+
+def answer(model, llm, question, retriever):
+    intent, intent_score = classify(model, question)
+    docs, metas, top_sim = retriever.retrieve(question, TOP_K)
+
     q_bigrams = _bigrams(question)
     overlap = sum(1 for d in docs if q_bigrams & _bigrams(d))
-    if top_score < MIN_SCORE or overlap == 0:
-        reason = (f"最高相似度 {top_score:.2f} 低于阈值 {MIN_SCORE}"
-                  if top_score < MIN_SCORE else "检索到的段落与问题无共同词")
+    if top_sim < MIN_SCORE or overlap == 0:
+        reason = (f"最高相似度 {top_sim:.2f} 低于阈值 {MIN_SCORE}"
+                  if top_sim < MIN_SCORE else "检索到的段落与问题无共同词")
         return {"answer": f"资料未提及({reason}。\n"
                           f"本知识库覆盖:乳腺癌/肺癌/鼻咽癌指南、BI-RADS 图谱。",
                 "intent": intent, "intent_score": intent_score, "refused": True, "sources": []}
@@ -206,7 +264,6 @@ def answer(model, llm, question, collection):
 
 
 def rewrite(model, llm, question, history):
-    """把追问改写成独立完整问题(补全省略的主语/指代)。无历史或离线则原样返回。"""
     if not history or llm is None:
         return question
     hist = "\n".join(f"{h.get('role', '')}: {h.get('content', '')}" for h in history[-6:])
@@ -216,10 +273,9 @@ def rewrite(model, llm, question, history):
     return out or question
 
 
-def answer_with_history(model, llm, question, history, collection):
-    """多轮入口:先改写,再走单轮 answer。返回结果里附带 rewritten 字段便于调试。"""
+def answer_with_history(model, llm, question, history, retriever):
     q = rewrite(model, llm, question, history)
-    r = answer(model, llm, q, collection)
+    r = answer(model, llm, q, retriever)
     r["rewritten"] = q
     return r
 
@@ -230,14 +286,14 @@ def main():
         ingest(model)
         return
     question = sys.argv[1] if len(sys.argv) > 1 else "乳腺癌的内分泌治疗"
-    col = get_collection()
-    print(f"[1/4] 语料 {col.count()} 块")
+    ret = Retriever(model, get_collection())
+    print(f"[1/4] 语料 {len(ret.docs)} 块")
     intent, iscore = classify(model, question)
     print(f"[2/4] 意图:{intent}(置信 {iscore:.3f})")
-    print("[3/4] 检索...")
+    print("[3/4] 混合检索...")
     cfg = load_config(os.path.join(ROOT, '..', 'week1_demo'))
     llm = OpenAICompatLLM(cfg) if cfg.configured else None
-    r = answer(model, llm, question, col)
+    r = answer(model, llm, question, ret)
     print(f"[4/4] 回答(拒答={r['refused']}):")
     print("\n=== 回答 ===")
     print(r["answer"])

@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-"""kb_web.py — 第三周知识库网页(Flask:上传 PDF + 分类问答 + 页码溯源)
+"""kb_web.py — 知识库网页(Flask):上传 PDF + 分类问答 + 页码溯源 + 多轮
 
 启动: python kb_web.py  →  http://127.0.0.1:5001
 接口:
-    GET  /            聊天页
-    POST /ask         {"question":"..."}  →  {"answer","intent","sources","refused"}
-    POST /upload      multipart 字段 file  → 保存到 corpus\pdf 并重新入库
+    GET  /              聊天页
+    POST /ask           {"question","history"} → {"answer","intent","sources","rewritten","refused"}
+    POST /upload        multipart file → 解析入库(增量)
+    GET  /page/<src>/<n>  渲染原 PDF 页 PNG(证据溯源)
+    GET  /stats         语料统计
 """
 import os
 import sys
@@ -14,7 +16,7 @@ import re
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
-import kb_rag  # noqa: E402  核心引擎(模型/分类/检索/回答全在这)
+import kb_rag  # noqa: E402
 
 from flask import Flask, request, jsonify, send_from_directory  # noqa: E402
 
@@ -24,9 +26,9 @@ PDF_DIR = os.path.join(ROOT, '..', '..', 'corpus', 'pdf')
 PAGEIMG_DIR = os.path.join(ROOT, '..', '..', 'corpus', 'pageimg')
 os.makedirs(PAGEIMG_DIR, exist_ok=True)
 
-# 启动时加载一次模型与集合(重,只做一次)
 MODEL = kb_rag.load_model()
 COLLECTION = kb_rag.get_collection()
+RETRIEVER = kb_rag.Retriever(MODEL, COLLECTION)
 
 
 def run_llm():
@@ -38,51 +40,81 @@ LLM = run_llm()
 
 INDEX_HTML = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>医疗知识库问答</title><style>
-body{font-family:system-ui,'Microsoft YaHei',sans-serif;max-width:760px;margin:40px auto;padding:0 16px;color:#1f2937}
-h1{font-size:20px} .box{display:flex;gap:8px;margin:16px 0}
-input{flex:1;padding:10px;font-size:15px;border:1px solid #d1d5db;border-radius:8px}
-button{padding:10px 18px;background:#2563eb;color:#fff;border:0;border-radius:8px;cursor:pointer;font-size:15px}
-#ans{white-space:pre-wrap;line-height:1.7;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;min-height:80px}
-#meta{font-size:12px;color:#6b7280;margin-top:8px}
-.src{font-size:12px;color:#2563eb;margin:2px 0}
-.up{margin:20px 0;padding:12px;border:1px dashed #cbd5e1;border-radius:8px;font-size:13px}
+<title>医疗知识库 · 智能问答</title><style>
+:root{--bg:#0f172a;--card:#1e293b;--line:#334155;--accent:#38bdf8;--txt:#e2e8f0;--mut:#94a3b8}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,'Microsoft YaHei',sans-serif;background:var(--bg);color:var(--txt);height:100vh;display:flex;flex-direction:column}
+header{padding:14px 22px;background:var(--card);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px}
+header h1{font-size:17px;margin:0;font-weight:600}
+header .badge{font-size:12px;color:var(--accent);background:#0e2a3d;padding:3px 10px;border-radius:20px}
+#chat{flex:1;overflow-y:auto;padding:22px;display:flex;flex-direction:column;gap:14px}
+.msg{max-width:82%;padding:12px 16px;border-radius:14px;line-height:1.65;white-space:pre-wrap;font-size:15px;animation:fade .2s}
+.msg.user{align-self:flex-end;background:#2563eb;color:#fff;border-bottom-right-radius:4px}
+.msg.bot{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-bottom-left-radius:4px}
+.msg .intent{display:inline-block;font-size:11px;color:var(--accent);margin-bottom:6px}
+.srcs{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px}
+.src{font-size:12px;color:var(--accent);cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:3px 9px;background:#0b1220}
+.src:hover{background:#12233b}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:rot .7s linear infinite;margin-right:8px;vertical-align:-2px}
+@keyframes rot{to{transform:rotate(360deg)}}@keyframes fade{from{opacity:0;transform:translateY(4px)}}
+footer{padding:12px 22px;background:var(--card);border-top:1px solid var(--line);display:flex;gap:10px}
+#q{flex:1;padding:12px 16px;font-size:15px;border:1px solid var(--line);border-radius:10px;background:#0b1220;color:var(--txt);outline:none}
+#q:focus{border-color:var(--accent)}
+button{padding:12px 20px;background:var(--accent);color:#06121f;border:0;border-radius:10px;cursor:pointer;font-size:15px;font-weight:600}
+button.ghost{background:transparent;color:var(--mut);border:1px solid var(--line)}
+b{color:#7dd3fc}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;z-index:9}
+.modal img{max-width:92vw;max-height:92vh;border-radius:8px;background:#fff}
+.modal.open{display:flex}
+#toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:#065f46;color:#d1fae5;padding:8px 16px;border-radius:8px;font-size:13px;display:none;z-index:10}
 </style></head><body>
-<h1>医疗知识库问答 · 页码级溯源</h1>
-<div class="box"><input id="q" placeholder="问一句,例如:乳腺癌的内分泌治疗" />
-<button onclick="ask()">提问</button></div>
-<div id="ans">(答案区)</div><div id="meta"></div>
-<div class="up">上传新 PDF(自动解析入库):
-<input type="file" id="f" accept=".pdf" /><button onclick="up()">上传</button>
-<span id="upstat"></span></div>
+<header><h1>🏥 医疗知识库 · 智能问答</h1><span class="badge" id="stat">加载中…</span>
+<button class="ghost" onclick="wipe()" style="margin-left:auto">新对话</button></header>
+<div id="chat"></div>
+<footer><input id="q" placeholder="问一句，例如：乳腺癌的内分泌治疗" onkeydown="if(event.key==='Enter')ask()"/>
+<button onclick="ask()">发送</button></footer>
+<div class="modal" id="m" onclick="this.classList.remove('open')"><img id="mi" src=""></div>
+<div id="toast"></div>
 <script>
-let hist=[];
-async function ask(){
- const q=document.getElementById('q').value;if(!q)return;
- document.getElementById('ans').textContent='检索中...';
- const r=await fetch('/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist})});
- const j=await r.json();
- document.getElementById('ans').textContent=j.answer;
- document.getElementById('meta').innerHTML='意图:'+j.intent+(j.refused?' · 拒答':'')+
-   (j.rewritten&&j.rewritten!==q?' · 已改写:'+j.rewritten:'')+
-   '<br>'+(j.sources||[]).map(s=>'<div class="src">↳ <a href="/page/'+encodeURIComponent(s.source)+'/'+s.page+'" target="_blank">第'+(s.page||'?')+'页</a> '+s.chunk_id+'</div>').join('');
- hist.push({role:'user',content:q},{role:'assistant',content:j.answer});
- if(hist.length>6)hist=hist.slice(-6);
- document.getElementById('q').value='';
-}
-async function up(){
- const f=document.getElementById('f').files[0];if(!f)return;
- const fd=new FormData();fd.append('file',f);
- document.getElementById('upstat').textContent='上传解析中(OCR 可能较久)...';
+let hist=[];let busy=false;
+function md(t){return t.replace(/\\*\\*([^*]+)\\*\\*/g,'<b>$1</b>').replace(/^\\s*-\\s+(.+)$/gm,'• $1')}
+function toast(s){const t=document.getElementById('toast');t.textContent=s;t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
+function add(role,html,srcs){const d=document.createElement('div');d.className='msg '+role;d.innerHTML=html;
+ if(srcs&&srcs.length){const s=document.createElement('div');s.className='srcs';
+  srcs.forEach(x=>{const a=document.createElement('span');a.className='src';a.textContent='第'+(x.page||'?')+'页';
+   a.onclick=()=>openPage(x.source,x.page);s.appendChild(a)});d.appendChild(s)}
+ document.getElementById('chat').appendChild(d);document.getElementById('chat').scrollTop=1e9;return d}
+function openPage(src,pg){document.getElementById('mi').src='/page/'+encodeURIComponent(src)+'/'+pg;document.getElementById('m').classList.add('open')}
+async function ask(){if(busy)return;const q=document.getElementById('q').value.trim();if(!q)return;
+ add('user',md(q));document.getElementById('q').value='';busy=true;
+ const w=add('bot','<span class="spin"></span>正在检索…');
+ try{const r=await fetch('/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist})});
+  const j=await r.json();
+  const intent='<span class="intent">意图:'+j.intent+(j.rewritten&&j.rewritten!==q?' · 改写:'+j.rewritten:'')+'</span><br>';
+  w.innerHTML=intent+md(j.answer||'(空)');
+  if(j.sources&&j.sources.length){const s=document.createElement('div');s.className='srcs';
+   j.sources.forEach(x=>{const a=document.createElement('span');a.className='src';a.textContent='第'+(x.page||'?')+'页';
+    a.onclick=()=>openPage(x.source,x.page);s.appendChild(a)});w.appendChild(s)}
+  hist.push({role:'user',content:q},{role:'assistant',content:j.answer});if(hist.length>6)hist=hist.slice(-6);
+ }catch(e){w.innerHTML='<span style="color:#f87171">请求失败:'+e+'</span>'}busy=false}
+function wipe(){hist=[];document.getElementById('chat').innerHTML='';add('bot','<span class="intent">新对话</span><br>你好，我是医疗知识库助手。上传指南后，问它「乳腺癌的内分泌治疗」这类问题，我会给出带页码出处的回答。')}
+async function up(){const f=document.getElementById('f');if(!f||!f.files[0])return;
+ const fd=new FormData();fd.append('file',f.files[0]);toast('上传解析中…(OCR 可能较久)');
  const r=await fetch('/upload',{method:'POST',body:fd});const j=await r.json();
- document.getElementById('upstat').textContent=j.ok?('完成:'+j.pages+'页,库共'+j.total_chunks+'块'):('失败:'+j.error);
-}
+ toast(j.ok?('完成:新增'+j.new_chunks+'块,库共'+j.total_chunks+'块'):('失败:'+(j.error||'?')));refreshStat()}
+async function refreshStat(){try{const j=await(await fetch('/stats')).json();document.getElementById('stat').textContent=j.docs+' 块 · '+j.sources+' 份指南'}catch(e){}}
+refreshStat();
 </script></body></html>"""
 
 
 @app.route('/')
 def index():
     return INDEX_HTML
+
+
+@app.route('/stats')
+def stats():
+    docs = {re.sub(r'_p\d{3}$', '', m['source']) for m in RETRIEVER.metas}
+    return jsonify({'docs': len(RETRIEVER.docs), 'sources': len(docs)})
 
 
 @app.route('/ask', methods=['POST'])
@@ -93,19 +125,18 @@ def ask():
     if not question:
         return jsonify({'error': 'EMPTY_QUESTION'}), 400
     t0 = time.time()
-    r = kb_rag.answer_with_history(MODEL, LLM, question, history, COLLECTION)
+    r = kb_rag.answer_with_history(MODEL, LLM, question, history, RETRIEVER)
     r['ms'] = int((time.time() - t0) * 1000)
     return jsonify(r)
 
 
 @app.route('/page/<path:source>/<int:page>')
 def page_img(source, page):
-    """按引用渲染原 PDF 页为 PNG——证据溯源的'可点开亲眼验证'。"""
     import pymupdf
     stem = re.sub(r'_p\d{3}$', '', source)
     pdf = os.path.join(PDF_DIR, stem + '.pdf')
     if not os.path.exists(pdf):
-        return jsonify({'error': 'PDF 未找到', 'stem': stem}), 404
+        return jsonify({'error': 'PDF 未找到'}), 404
     img_name = f"{stem}_p{page:03d}.png"
     img_path = os.path.join(PAGEIMG_DIR, img_name)
     if not os.path.exists(img_path):
@@ -128,23 +159,22 @@ def upload():
     os.makedirs(pdf_dir, exist_ok=True)
     dst = os.path.join(pdf_dir, os.path.basename(f.filename))
     f.save(dst)
-    # 文字型直接提取;扫描型走 OCR
     import pymupdf
     d = pymupdf.open(dst)
     head = sum(len(d[i].get_text().strip()) for i in range(min(5, d.page_count)))
+    scanned = head / min(5, max(1, d.page_count)) < 200
     d.close()
-    if head / min(5, max(1, d.page_count if hasattr(d, 'page_count') else 5)) < 200:
-        # 扫描型:OCR 单份(慢,同步)
-        kb_rag.sys.argv = ['ocr']
+    if scanned:
         from ocr_pdf import ocr_pdf
         ocr_pdf(os.path.basename(dst))
     else:
         from extract_pdfs import extract_one
         extract_one(dst)
-    # 重新入库(增量:只编新文档,不重编全库)
     stem = os.path.splitext(os.path.basename(f.filename))[0]
     n = kb_rag.add_source(MODEL, COLLECTION, stem)
-    return jsonify({'ok': True, 'pages': '已解析', 'new_chunks': n, 'total_chunks': COLLECTION.count()})
+    global RETRIEVER
+    RETRIEVER = kb_rag.Retriever(MODEL, COLLECTION)  # 重建检索器(BM25/文档表随库更新)
+    return jsonify({'ok': True, 'new_chunks': n, 'total_chunks': COLLECTION.count()})
 
 
 if __name__ == '__main__':
