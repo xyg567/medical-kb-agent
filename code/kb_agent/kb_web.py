@@ -66,6 +66,15 @@ button.ghost{background:transparent;color:var(--mut);border:1px solid var(--line
 b{color:#7dd3fc}
 .kg{margin-bottom:8px;padding:8px 12px;background:#0e2a3d;border-left:3px solid #f59e0b;border-radius:6px;font-size:13px;color:#fcd34d}
 .kg b{color:#fcd34d}
+#hero{max-width:760px;margin:0 auto;padding:36px 22px 8px;text-align:center}
+#hero .t1{font-size:22px;font-weight:700;margin-bottom:8px}
+#hero .t2{font-size:13px;color:var(--mut);margin-bottom:16px}
+.caps{display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin-bottom:22px}
+.cap{font-size:12px;color:var(--accent);border:1px solid var(--line);border-radius:20px;padding:4px 12px;background:#0b1220}
+.exs{font-size:13px;color:var(--mut)}
+.ex{display:inline-block;margin:6px 4px;padding:8px 14px;font-size:13px;background:var(--card);border:1px solid var(--line);border-radius:20px;color:var(--txt);cursor:pointer}
+.ex:hover{border-color:var(--accent);color:var(--accent)}
+#upbtn{background:transparent;border:1px solid var(--line);border-radius:10px;padding:12px 16px;cursor:pointer;color:var(--txt);font-size:16px}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;z-index:9}
 .modal img{max-width:92vw;max-height:92vh;border-radius:8px;background:#fff}
 .modal.open{display:flex}
@@ -73,8 +82,21 @@ b{color:#7dd3fc}
 </style></head><body>
 <header><h1>🏥 医疗知识库 · 智能问答</h1><span class="badge" id="stat">加载中…</span>
 <button class="ghost" onclick="wipe()" style="margin-left:auto">新对话</button></header>
+<div id="hero">
+ <div class="t1">👋 你好，我是医疗知识库助手</div>
+ <div class="t2">已收录乳腺癌 / 肺癌 / 鼻咽癌指南 · BI-RADS 图谱，共 4804 个可溯源片段</div>
+ <div class="caps"><span class="cap">🧠 图谱+检索 双引擎</span><span class="cap">📄 页码级溯源</span><span class="cap">⚡ 流式输出</span><span class="cap">🔁 多轮追问</span><span class="cap">🚫 诚实拒答</span></div>
+ <div class="exs">试试直接问：
+  <button class="ex" onclick="sendEx('乳腺癌的内分泌治疗')">乳腺癌的内分泌治疗</button>
+  <button class="ex" onclick="sendEx('鼻咽癌要做哪些检查')">鼻咽癌要做哪些检查</button>
+  <button class="ex" onclick="sendEx('肺癌的靶向治疗')">肺癌的靶向治疗</button>
+  <button class="ex" onclick="sendEx('红烧肉怎么做')">红烧肉怎么做(看拒答)</button>
+ </div>
+</div>
 <div id="chat"></div>
-<footer><input id="q" placeholder="问一句，例如：乳腺癌的内分泌治疗" onkeydown="if(event.key==='Enter')ask()"/>
+<footer><input type="file" id="f" accept=".pdf" style="display:none" onchange="up()"/>
+<input id="q" placeholder="问一句，例如：乳腺癌的内分泌治疗" onkeydown="if(event.key==='Enter')ask()"/>
+<button id="upbtn" title="上传 PDF 指南" onclick="document.getElementById('f').click()">📎</button>
 <button onclick="ask()">发送</button></footer>
 <div class="modal" id="m" onclick="this.classList.remove('open')"><img id="mi" src=""></div>
 <div id="toast"></div>
@@ -88,7 +110,9 @@ function add(role,html,srcs){const d=document.createElement('div');d.className='
    a.onclick=()=>openPage(x.source,x.page);s.appendChild(a)});d.appendChild(s)}
  document.getElementById('chat').appendChild(d);document.getElementById('chat').scrollTop=1e9;return d}
 function openPage(src,pg){document.getElementById('mi').src='/page/'+encodeURIComponent(src)+'/'+pg;document.getElementById('m').classList.add('open')}
+function sendEx(t){document.getElementById('q').value=t;ask()}
 async function ask(){if(busy)return;const q=document.getElementById('q').value.trim();if(!q)return;
+ document.getElementById('hero').style.display='none';
  add('user',md(q));document.getElementById('q').value='';busy=true;
  const w=add('bot','<span class="spin"></span>正在检索…');
  let txt='',meta=null,kgans=null;
@@ -111,7 +135,7 @@ async function ask(){if(busy)return;const q=document.getElementById('q').value.t
     a.onclick=()=>openPage(x.source,x.page);s.appendChild(a)});w.appendChild(s)}
   hist.push({role:'user',content:q},{role:'assistant',content:txt});if(hist.length>6)hist=hist.slice(-6);
  }catch(e){w.innerHTML='<span style="color:#f87171">请求失败:'+e+'</span>'}busy=false}
-function wipe(){hist=[];document.getElementById('chat').innerHTML='';add('bot','<span class="intent">新对话</span><br>你好，我是医疗知识库助手。上传指南后，问它「乳腺癌的内分泌治疗」这类问题，我会给出带页码出处的回答。')}
+function wipe(){hist=[];document.getElementById('chat').innerHTML='';document.getElementById('hero').style.display='block';}
 async function up(){const f=document.getElementById('f');if(!f||!f.files[0])return;
  const fd=new FormData();fd.append('file',f.files[0]);toast('上传解析中…(OCR 可能较久)');
  const r=await fetch('/upload',{method:'POST',body:fd});const j=await r.json();
