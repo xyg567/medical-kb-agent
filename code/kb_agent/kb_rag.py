@@ -414,8 +414,20 @@ def answer_stream(model, cfg, question, retriever, mode="extractive"):
 KG_WEB = 'http://127.0.0.1:5000/ask'
 
 
-def kg_ask(question, timeout=8):
+def _kg_available(timeout=1):
+    import socket
+    s = socket.socket()
+    s.settimeout(timeout)
+    try:
+        return s.connect_ex(("127.0.0.1", 5000)) == 0
+    finally:
+        s.close()
+
+
+def kg_ask(question, timeout=4):
     """图谱精确检索(结构化事实)。命中返回 {'answer','source':'kg'},否则 None。"""
+    if not _kg_available():
+        return None
     try:
         req = urllib.request.Request(KG_WEB,
                                      data=json.dumps({"question": question}).encode('utf-8'),
@@ -429,14 +441,25 @@ def kg_ask(question, timeout=8):
     return None
 
 
+_llm_cooldown_until = 0.0
+
+
 def rewrite(model, llm, question, history):
+    """追问改写。任何失败(限流/超时/离线)都退回原问题,并进入冷却期,绝不阻塞主流程。"""
+    global _llm_cooldown_until
     if not history or llm is None:
         return question
-    hist = "\n".join(f"{h.get('role', '')}: {h.get('content', '')}" for h in history[-6:])
-    prompt = REWRITE_PROMPT.format(history=hist, question=question)
-    reply = llm.complete([{"role": "user", "content": prompt}], tools=[])
-    out = (reply.get("content") or "").strip()
-    return out or question
+    if time.time() < _llm_cooldown_until:
+        return question
+    try:
+        hist = "\n".join(f"{h.get('role', '')}: {h.get('content', '')}" for h in history[-6:])
+        prompt = REWRITE_PROMPT.format(history=hist, question=question)
+        reply = llm.complete([{"role": "user", "content": prompt}], tools=[])
+        out = (reply.get("content") or "").strip()
+        return out or question
+    except Exception:
+        _llm_cooldown_until = time.time() + 120  # 2分钟内不再尝试(限流/离线)
+        return question
 
 
 def answer_with_history(model, llm, question, history, retriever):

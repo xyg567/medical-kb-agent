@@ -120,7 +120,9 @@ async function ask(){if(busy)return;const q=document.getElementById('q').value.t
  const w=add('bot','<span class="spin"></span>正在检索…');
  let txt='',meta=null,kgans=null;
  try{
-  const r=await fetch('/ask/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist,mode:mode})});
+  const ctrl=new AbortController();const to=setTimeout(()=>ctrl.abort(),45000);
+ const r=await fetch('/ask/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist,mode:mode}),signal:ctrl.signal});
+ clearTimeout(to);
   const reader=r.body.getReader();const dec=new TextDecoder();let buf='';
   while(true){const {done,value}=await reader.read();if(done)break;buf+=dec.decode(value,{stream:true});
    let i;while((i=buf.indexOf('\\n\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+2);
@@ -133,11 +135,12 @@ async function ask(){if(busy)return;const q=document.getElementById('q').value.t
     else if(ev.type==='done'){w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+'<span class="intent">意图:'+(meta?meta.intent:'')+'</span><br>'+md(txt)}
    }
   }
+  if(!meta&&!txt){w.innerHTML='<span style="color:#f87171">服务无响应,请重试(或先 Ctrl+F5)</span>';busy=false;hist.push({role:'user',content:q},{role:'assistant',content:''});return}
   if(meta&&!meta.refused&&meta.sources&&meta.sources.length){const s=document.createElement('div');s.className='srcs';
    meta.sources.forEach(x=>{const a=document.createElement('span');a.className='src';a.textContent='第'+(x.page||'?')+'页';
     a.onclick=()=>openPage(x.source,x.page);s.appendChild(a)});w.appendChild(s)}
   hist.push({role:'user',content:q},{role:'assistant',content:txt});if(hist.length>6)hist=hist.slice(-6);
- }catch(e){w.innerHTML='<span style="color:#f87171">请求失败:'+e+'</span>'}busy=false}
+ }catch(e){w.innerHTML='<span style="color:#f87171">请求失败:'+(e&&e.name==='AbortError'?'超时,请重试':e)+'</span>'}busy=false}
 function wipe(){hist=[];document.getElementById('chat').innerHTML='';document.getElementById('hero').style.display='block';}
 async function up(){const f=document.getElementById('f');if(!f||!f.files[0])return;
  const fd=new FormData();fd.append('file',f.files[0]);toast('上传解析中…(OCR 可能较久)');
@@ -189,7 +192,8 @@ def ask_stream():
     mode = data.get('mode') or 'extractive'
     if mode not in ('extractive', 'ai'):
         mode = 'extractive'
-    q = kb_rag.rewrite(MODEL, LLM, question, history) if history else question
+    # 摘录模式纯检索,绝不调大模型(零等待);只有 AI 模式才做追问改写
+    q = kb_rag.rewrite(MODEL, LLM, question, history) if (mode == 'ai' and history) else question
     kg = kb_rag.kg_ask(q)
 
     def gen():
