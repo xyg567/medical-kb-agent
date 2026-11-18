@@ -84,7 +84,7 @@ b{color:#7dd3fc}
 <button class="ghost" onclick="wipe()" style="margin-left:auto">新对话</button></header>
 <div id="hero">
  <div class="t1">👋 你好，我是医疗知识库助手</div>
- <div class="t2">已收录乳腺癌 / 肺癌 / 鼻咽癌指南 · BI-RADS 图谱，共 4804 个可溯源片段</div>
+ <div class="t2">已收录乳腺癌 / 肺癌 / 鼻咽癌指南 · BI-RADS 图谱，共 4804 个可溯源片段<br>支持上传新 PDF(文字版秒解析，扫描版自动 OCR)，也可直接把 PDF 拖进页面</div>
  <div class="caps"><span class="cap">🧠 图谱+检索 双引擎</span><span class="cap">📄 页码级溯源</span><span class="cap">⚡ 流式输出</span><span class="cap">🔁 多轮追问</span><span class="cap">🚫 诚实拒答</span></div>
  <div class="exs">试试直接问：
   <button class="ex" onclick="sendEx('乳腺癌的内分泌治疗')">乳腺癌的内分泌治疗</button>
@@ -96,7 +96,7 @@ b{color:#7dd3fc}
 <div id="chat"></div>
 <footer><input type="file" id="f" accept=".pdf" style="display:none" onchange="up()"/>
 <input id="q" placeholder="问一句，例如：乳腺癌的内分泌治疗" onkeydown="if(event.key==='Enter')ask()"/>
-<button id="upbtn" title="上传 PDF 指南" onclick="document.getElementById('f').click()">📎</button>
+<button id="upbtn" title="上传 PDF 指南" onclick="document.getElementById('f').click()">📎 上传 PDF</button>
 <button onclick="ask()">发送</button></footer>
 <div class="modal" id="m" onclick="this.classList.remove('open')"><img id="mi" src=""></div>
 <div id="toast"></div>
@@ -120,7 +120,7 @@ async function ask(){if(busy)return;const q=document.getElementById('q').value.t
   const r=await fetch('/ask/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist})});
   const reader=r.body.getReader();const dec=new TextDecoder();let buf='';
   while(true){const {done,value}=await reader.read();if(done)break;buf+=dec.decode(value,{stream:true});
-   let i;while((i=buf.indexOf('\n\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+2);
+   let i;while((i=buf.indexOf('\\n\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+2);
     if(!line.startsWith('data:'))continue;
     let ev;try{ev=JSON.parse(line.slice(5).trim())}catch(e){continue}
     if(ev.type==='kg'){kgans=ev.answer;w.innerHTML='<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div><span class="spin"></span>指南检索中…'}
@@ -142,6 +142,13 @@ async function up(){const f=document.getElementById('f');if(!f||!f.files[0])retu
  toast(j.ok?('完成:新增'+j.new_chunks+'块,库共'+j.total_chunks+'块'):('失败:'+(j.error||'?')));refreshStat()}
 async function refreshStat(){try{const j=await(await fetch('/stats')).json();document.getElementById('stat').textContent=j.docs+' 块 · '+j.sources+' 份指南'}catch(e){}}
 refreshStat();
+// 拖拽 PDF 到页面即上传
+document.addEventListener('dragover',e=>{e.preventDefault()});
+document.addEventListener('drop',e=>{e.preventDefault();
+ const f=e.dataTransfer.files&&e.dataTransfer.files[0];
+ if(f&&f.name.toLowerCase().endsWith('.pdf')){const dt=new DataTransfer();dt.items.add(f);
+  const inp=document.getElementById('f');inp.files=dt.files;up();}
+ else if(f){toast('只支持 PDF 文件')}});
 </script></body></html>"""
 
 
