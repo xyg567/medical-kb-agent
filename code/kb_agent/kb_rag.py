@@ -264,7 +264,22 @@ def prepare(model, question, retriever):
     prompt = PROMPT.format(intent=intent, passages=passages, question=question)
     sources = [{"chunk_id": m["chunk_id"], "source": m["source"], "page": m.get("page")} for m in metas]
     return {"refused": False, "prompt": prompt, "intent": intent,
-            "intent_score": round(intent_score, 3), "sources": sources}
+            "intent_score": round(intent_score, 3), "sources": sources, "docs": docs}
+
+
+def extractive_answer(model, question, retriever):
+    """摘录模式:不用大模型,直接返回检索到的原文段落 + 页码出处。零成本、零内存、绝不编造。"""
+    p = prepare(model, question, retriever)
+    if p["refused"]:
+        return {"answer": p["answer"], "intent": p["intent"], "intent_score": p["intent_score"],
+                "refused": True, "sources": []}
+    lines = []
+    for i, (doc, src) in enumerate(zip(p["docs"], p["sources"]), 1):
+        stem = src["source"].rsplit("_p", 1)[0]
+        lines.append(f"[{i}]《{stem}》第 {src['page']} 页:\n    {doc[:220]}")
+    answer = "依据知识库检索到以下原文(点下方页码可核对原件):\n\n" + "\n\n".join(lines)
+    return {"answer": answer, "intent": p["intent"], "intent_score": p["intent_score"],
+            "refused": False, "sources": p["sources"]}
 
 
 def answer(model, llm, question, retriever):
@@ -277,7 +292,57 @@ def answer(model, llm, question, retriever):
             "intent_score": p["intent_score"], "refused": False, "sources": p["sources"]}
 
 
+OLLAMA_BASE = "http://127.0.0.1:11434"
+OLLAMA_MODEL = "deepseek-r1:7b"
+
+
+def _ollama_available(timeout=2):
+    import socket
+    s = socket.socket()
+    s.settimeout(timeout)
+    try:
+        return s.connect_ex(("127.0.0.1", 11434)) == 0
+    finally:
+        s.close()
+
+
+def stream_complete_ollama(messages, model=None):
+    """本地 Ollama 原生 /api/chat 流式。思考型模型只 yield content,跳过 thinking。"""
+    body = {"model": model or OLLAMA_MODEL, "messages": messages, "stream": True,
+            "options": {"num_predict": 800, "temperature": 0.3}}
+    req = urllib.request.Request(OLLAMA_BASE + "/api/chat",
+                                 data=json.dumps(body).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    resp = urllib.request.urlopen(req, timeout=600)
+    for raw in resp:
+        line = raw.decode("utf-8", errors="ignore").strip()
+        if not line:
+            continue
+        try:
+            j = json.loads(line)
+        except Exception:
+            continue
+        msg = j.get("message") or {}
+        delta = msg.get("content") or ""
+        if delta:
+            yield delta
+        if j.get("done"):
+            break
+
+
 def stream_complete(cfg, messages):
+    """优先本地 Ollama(免费不限量),不可用/失败时才走云端 API。"""
+    if _ollama_available():
+        try:
+            for tok in stream_complete_ollama(messages):
+                yield tok
+            return
+        except Exception:
+            pass  # 本地失败 → 回落云端
+    yield from stream_complete_cloud(cfg, messages)
+
+
+def stream_complete_cloud(cfg, messages):
     """OpenAI 兼容接口的流式调用,逐段 yield 增量文本。"""
     body = {"model": cfg.model, "messages": messages, "stream": True, "temperature": 0.2}
     req = urllib.request.Request(
@@ -320,8 +385,20 @@ def stream_complete(cfg, messages):
             continue
 
 
-def answer_stream(model, cfg, question, retriever):
-    """流式回答:先 yield meta(sources/intent),再逐 token yield 正文。"""
+def answer_stream(model, cfg, question, retriever, mode="extractive"):
+    """流式回答。mode=extractive:摘录模式(无模型);mode=ai:大模型生成。"""
+    if mode == "extractive":
+        r = extractive_answer(model, question, retriever)
+        yield json.dumps({"type": "meta", "intent": r["intent"], "refused": r["refused"],
+                          "sources": r["sources"]}, ensure_ascii=False)
+        txt = r["answer"]
+        if r["refused"]:
+            yield json.dumps({"type": "token", "content": txt}, ensure_ascii=False)
+        else:
+            for i in range(0, len(txt), 14):
+                yield json.dumps({"type": "token", "content": txt[i:i + 14]}, ensure_ascii=False)
+        yield json.dumps({"type": "done"}, ensure_ascii=False)
+        return
     p = prepare(model, question, retriever)
     if p["refused"]:
         yield json.dumps({"type": "meta", "intent": p["intent"], "refused": True,

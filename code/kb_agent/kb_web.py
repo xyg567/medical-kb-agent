@@ -97,11 +97,14 @@ b{color:#7dd3fc}
 <footer><input type="file" id="f" accept=".pdf" style="display:none" onchange="up()"/>
 <input id="q" placeholder="问一句，例如：乳腺癌的内分泌治疗" onkeydown="if(event.key==='Enter')ask()"/>
 <button id="upbtn" title="上传 PDF 指南" onclick="document.getElementById('f').click()">📎 上传 PDF</button>
+<button id="modeBtn" title="切换回答模式" onclick="toggleMode()">📄 摘录</button>
 <button onclick="ask()">发送</button></footer>
 <div class="modal" id="m" onclick="this.classList.remove('open')"><img id="mi" src=""></div>
 <div id="toast"></div>
 <script>
-let hist=[];let busy=false;
+let hist=[];let busy=false;let mode='extractive';
+function toggleMode(){mode=mode==='extractive'?'ai':'extractive';
+ document.getElementById('modeBtn').textContent=mode==='extractive'?'📄 摘录':'🧠 AI总结';}
 function md(t){return t.replace(/\\*\\*([^*]+)\\*\\*/g,'<b>$1</b>').replace(/^\\s*-\\s+(.+)$/gm,'• $1')}
 function toast(s){const t=document.getElementById('toast');t.textContent=s;t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
 function add(role,html,srcs){const d=document.createElement('div');d.className='msg '+role;d.innerHTML=html;
@@ -117,7 +120,7 @@ async function ask(){if(busy)return;const q=document.getElementById('q').value.t
  const w=add('bot','<span class="spin"></span>正在检索…');
  let txt='',meta=null,kgans=null;
  try{
-  const r=await fetch('/ask/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist})});
+  const r=await fetch('/ask/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist,mode:mode})});
   const reader=r.body.getReader();const dec=new TextDecoder();let buf='';
   while(true){const {done,value}=await reader.read();if(done)break;buf+=dec.decode(value,{stream:true});
    let i;while((i=buf.indexOf('\\n\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+2);
@@ -183,6 +186,9 @@ def ask_stream():
     history = data.get('history') or []
     if not question:
         return jsonify({'error': 'EMPTY_QUESTION'}), 400
+    mode = data.get('mode') or 'extractive'
+    if mode not in ('extractive', 'ai'):
+        mode = 'extractive'
     q = kb_rag.rewrite(MODEL, LLM, question, history) if history else question
     kg = kb_rag.kg_ask(q)
 
@@ -191,7 +197,7 @@ def ask_stream():
             if kg:
                 yield 'data: ' + json.dumps({"type": "kg", "answer": kg["answer"]},
                                             ensure_ascii=False) + '\n\n'
-            for evt in kb_rag.answer_stream(MODEL, CFG, q, RETRIEVER):
+            for evt in kb_rag.answer_stream(MODEL, CFG, q, RETRIEVER, mode=mode):
                 yield 'data: ' + evt + '\n\n'
         except Exception as e:
             yield 'data: ' + json.dumps({"type": "token", "content": f"\n[流式异常:{e}]"},
