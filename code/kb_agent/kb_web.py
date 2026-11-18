@@ -13,6 +13,7 @@ import os
 import sys
 import time
 import re
+import json
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
@@ -63,6 +64,8 @@ footer{padding:12px 22px;background:var(--card);border-top:1px solid var(--line)
 button{padding:12px 20px;background:var(--accent);color:#06121f;border:0;border-radius:10px;cursor:pointer;font-size:15px;font-weight:600}
 button.ghost{background:transparent;color:var(--mut);border:1px solid var(--line)}
 b{color:#7dd3fc}
+.kg{margin-bottom:8px;padding:8px 12px;background:#0e2a3d;border-left:3px solid #f59e0b;border-radius:6px;font-size:13px;color:#fcd34d}
+.kg b{color:#fcd34d}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;z-index:9}
 .modal img{max-width:92vw;max-height:92vh;border-radius:8px;background:#fff}
 .modal.open{display:flex}
@@ -88,7 +91,7 @@ function openPage(src,pg){document.getElementById('mi').src='/page/'+encodeURICo
 async function ask(){if(busy)return;const q=document.getElementById('q').value.trim();if(!q)return;
  add('user',md(q));document.getElementById('q').value='';busy=true;
  const w=add('bot','<span class="spin"></span>正在检索…');
- let txt='',meta=null;
+ let txt='',meta=null,kgans=null;
  try{
   const r=await fetch('/ask/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist})});
   const reader=r.body.getReader();const dec=new TextDecoder();let buf='';
@@ -96,10 +99,11 @@ async function ask(){if(busy)return;const q=document.getElementById('q').value.t
    let i;while((i=buf.indexOf('\n\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+2);
     if(!line.startsWith('data:'))continue;
     let ev;try{ev=JSON.parse(line.slice(5).trim())}catch(e){continue}
-    if(ev.type==='meta'){meta=ev;const it='<span class="intent">意图:'+ev.intent+(ev.refused?' · 拒答':'')+'</span><br>';
-      w.innerHTML=it+(ev.refused?md(ev.answer||''):'');}
-    else if(ev.type==='token'){txt+=ev.content;w.innerHTML='<span class="intent">意图:'+(meta?meta.intent:'')+'</span><br>'+md(txt)}
-    else if(ev.type==='done'){w.innerHTML='<span class="intent">意图:'+(meta?meta.intent:'')+'</span><br>'+md(txt)}
+    if(ev.type==='kg'){kgans=ev.answer;w.innerHTML='<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div><span class="spin"></span>指南检索中…'}
+    else if(ev.type==='meta'){meta=ev;const it='<span class="intent">意图:'+ev.intent+(ev.refused?' · 拒答':'')+'</span><br>';
+      w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+it+(ev.refused?md(ev.answer||''):'<span class="spin"></span>生成中…');}
+    else if(ev.type==='token'){txt+=ev.content;w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+'<span class="intent">意图:'+(meta?meta.intent:'')+'</span><br>'+md(txt)}
+    else if(ev.type==='done'){w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+'<span class="intent">意图:'+(meta?meta.intent:'')+'</span><br>'+md(txt)}
    }
   }
   if(meta&&!meta.refused&&meta.sources&&meta.sources.length){const s=document.createElement('div');s.className='srcs';
@@ -149,9 +153,13 @@ def ask_stream():
     if not question:
         return jsonify({'error': 'EMPTY_QUESTION'}), 400
     q = kb_rag.rewrite(MODEL, LLM, question, history) if history else question
+    kg = kb_rag.kg_ask(q)
 
     def gen():
         try:
+            if kg:
+                yield 'data: ' + json.dumps({"type": "kg", "answer": kg["answer"]},
+                                            ensure_ascii=False) + '\n\n'
             for evt in kb_rag.answer_stream(MODEL, CFG, q, RETRIEVER):
                 yield 'data: ' + evt + '\n\n'
         except Exception as e:

@@ -319,6 +319,24 @@ def answer_stream(model, cfg, question, retriever):
     yield json.dumps({"type": "done"}, ensure_ascii=False)
 
 
+KG_WEB = 'http://127.0.0.1:5000/ask'
+
+
+def kg_ask(question, timeout=8):
+    """图谱精确检索(结构化事实)。命中返回 {'answer','source':'kg'},否则 None。"""
+    try:
+        req = urllib.request.Request(KG_WEB,
+                                     data=json.dumps({"question": question}).encode('utf-8'),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        resp = urllib.request.urlopen(req, timeout=timeout)
+        j = json.loads(resp.read().decode('utf-8'))
+        if j.get('matched') and j.get('answer'):
+            return {'answer': j['answer'], 'source': 'kg'}
+    except Exception:
+        pass
+    return None
+
+
 def rewrite(model, llm, question, history):
     if not history or llm is None:
         return question
