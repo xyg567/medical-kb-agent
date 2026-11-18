@@ -10,6 +10,7 @@
 import os
 import sys
 import time
+import re
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
@@ -18,6 +19,10 @@ import kb_rag  # noqa: E402  核心引擎(模型/分类/检索/回答全在这)
 from flask import Flask, request, jsonify, send_from_directory  # noqa: E402
 
 app = Flask(__name__, static_folder='web_assets', static_url_path='/static')
+
+PDF_DIR = os.path.join(ROOT, '..', '..', 'corpus', 'pdf')
+PAGEIMG_DIR = os.path.join(ROOT, '..', '..', 'corpus', 'pageimg')
+os.makedirs(PAGEIMG_DIR, exist_ok=True)
 
 # 启动时加载一次模型与集合(重,只做一次)
 MODEL = kb_rag.load_model()
@@ -58,7 +63,7 @@ async function ask(){
  const j=await r.json();
  document.getElementById('ans').textContent=j.answer;
  document.getElementById('meta').innerHTML='意图:'+j.intent+(j.refused?' · 拒答':'')+
-   '<br>'+(j.sources||[]).map(s=>'<div class="src">↳ 第'+(s.page||'?')+'页 '+s.chunk_id+'</div>').join('');
+   '<br>'+(j.sources||[]).map(s=>'<div class="src">↳ <a href="/page/'+encodeURIComponent(s.source)+'/'+s.page+'" target="_blank">第'+(s.page||'?')+'页</a> '+s.chunk_id+'</div>').join('');
 }
 async function up(){
  const f=document.getElementById('f').files[0];if(!f)return;
@@ -87,6 +92,27 @@ def ask():
     return jsonify(r)
 
 
+@app.route('/page/<path:source>/<int:page>')
+def page_img(source, page):
+    """按引用渲染原 PDF 页为 PNG——证据溯源的'可点开亲眼验证'。"""
+    import pymupdf
+    stem = re.sub(r'_p\d{3}$', '', source)
+    pdf = os.path.join(PDF_DIR, stem + '.pdf')
+    if not os.path.exists(pdf):
+        return jsonify({'error': 'PDF 未找到', 'stem': stem}), 404
+    img_name = f"{stem}_p{page:03d}.png"
+    img_path = os.path.join(PAGEIMG_DIR, img_name)
+    if not os.path.exists(img_path):
+        d = pymupdf.open(pdf)
+        if page < 1 or page > d.page_count:
+            d.close()
+            return jsonify({'error': '页码越界'}), 404
+        pix = d[page - 1].get_pixmap(matrix=pymupdf.Matrix(1.4, 1.4))
+        pix.save(img_path)
+        d.close()
+    return send_from_directory(PAGEIMG_DIR, img_name)
+
+
 @app.route('/upload', methods=['POST'])
 def upload():
     f = request.files.get('file')
@@ -109,11 +135,10 @@ def upload():
     else:
         from extract_pdfs import extract_one
         extract_one(dst)
-    # 重新入库
-    n = kb_rag.ingest(MODEL)
-    global COLLECTION
-    COLLECTION = kb_rag.get_collection()
-    return jsonify({'ok': True, 'pages': '已解析', 'total_chunks': n})
+    # 重新入库(增量:只编新文档,不重编全库)
+    stem = os.path.splitext(os.path.basename(f.filename))[0]
+    n = kb_rag.add_source(MODEL, COLLECTION, stem)
+    return jsonify({'ok': True, 'pages': '已解析', 'new_chunks': n, 'total_chunks': COLLECTION.count()})
 
 
 if __name__ == '__main__':

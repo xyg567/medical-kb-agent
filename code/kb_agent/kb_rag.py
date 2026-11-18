@@ -36,7 +36,8 @@ os.environ.setdefault('HF_ENDPOINT', 'https://hf-mirror.com')
 CHUNK_SIZE = 160
 CHUNK_OVERLAP = 30
 TOP_K = 5
-MIN_SCORE = 0.35
+MIN_SCORE = 0.40      # 相似度低于它 = 语料里没有,要拒答
+INTENT_FLOOR = 0.45   # 分类置信低于它 = 开放问题,走通用检索(不硬塞意图)
 COLLECTION = 'medkb'
 
 # 意图分类:每类 3 句示例(零训练成本,靠余弦相似度)
@@ -123,8 +124,31 @@ def ingest(model=None):
     return len(docs)
 
 
+def add_source(model, collection, stem):
+    """增量入库:只切分编码某一份文档(文件名前缀)的页面,追加到现有集合。
+    上传新 PDF 后用它,不用重编全库。"""
+    pages = sorted(f for f in os.listdir(CORPUS_DIR)
+                   if f.startswith(stem) and f.endswith('.txt'))
+    docs, metas, ids = [], [], []
+    for fname in pages:
+        source = fname[:-4]
+        m = re.match(r'(.+)_p(\d{3})$', source)
+        page = int(m.group(2)) if m else None
+        text = open(os.path.join(CORPUS_DIR, fname), encoding='utf-8').read()
+        for cid, seg in chunk_page(text, source, page):
+            docs.append(seg)
+            metas.append({"source": source, "page": page, "chunk_id": cid})
+            ids.append(cid)
+    if not docs:
+        return 0
+    vecs = model.encode(docs, normalize_embeddings=True).tolist()
+    collection.add(ids=ids, documents=docs, metadatas=metas, embeddings=vecs)
+    print(f"增量入库:{stem} → {len(docs)} 块", flush=True)
+    return len(docs)
+
+
 def classify(model, question):
-    """6 类意图里挑最像的一类。返回 (intent, score)。"""
+    """6 类意图里挑最像的一类。返回 (intent, score)。置信低于 INTENT_FLOOR 归开放问题。"""
     examples = [(label, ex) for label, exs in INTENTS.items() for ex in exs]
     vecs = model.encode([question] + [e for _, e in examples], normalize_embeddings=True)
     q = vecs[0]
@@ -134,7 +158,15 @@ def classify(model, question):
         score = max(float(q @ vecs[j]) for j in idxs)
         if score > best_score:
             best_score, best_label = score, label
-    return best_label, best_score
+    if best_score < INTENT_FLOOR:
+        return '开放问题', round(best_score, 3)
+    return best_label, round(best_score, 3)
+
+
+def _bigrams(s):
+    """中文二字词集合,用于"问题与检索块是否有共同词"的词面校验。"""
+    s = re.sub(r'[^\u4e00-\u9fffA-Za-z0-9]', '', s)
+    return {s[i:i + 2] for i in range(len(s) - 1)} if len(s) >= 2 else set()
 
 
 def answer(model, llm, question, collection):
@@ -146,8 +178,14 @@ def answer(model, llm, question, collection):
     metas = res["metadatas"][0]
     dists = res["distances"][0]
     top_score = 1 - dists[0]  # cosine 距离 → 相似度
-    if top_score < MIN_SCORE:
-        return {"answer": f"资料未提及(最高相似度 {top_score:.2f},低于阈值 {MIN_SCORE}。\n"
+
+    # 词面校验:问题里没有任何一个"二字词"出现在检索块里 → 说明答不了,直接拒
+    q_bigrams = _bigrams(question)
+    overlap = sum(1 for d in docs if q_bigrams & _bigrams(d))
+    if top_score < MIN_SCORE or overlap == 0:
+        reason = (f"最高相似度 {top_score:.2f} 低于阈值 {MIN_SCORE}"
+                  if top_score < MIN_SCORE else "检索到的段落与问题无共同词")
+        return {"answer": f"资料未提及({reason}。\n"
                           f"本知识库覆盖:乳腺癌/肺癌/鼻咽癌指南、BI-RADS 图谱。",
                 "intent": intent, "intent_score": intent_score, "refused": True, "sources": []}
     passages = "\n".join(
@@ -155,7 +193,7 @@ def answer(model, llm, question, collection):
     )
     prompt = PROMPT.format(intent=intent, passages=passages, question=question)
     reply = llm.complete([{"role": "user", "content": prompt}], tools=[])
-    sources = [{"chunk_id": m["chunk_id"], "page": m.get("page")} for m in metas]
+    sources = [{"chunk_id": m["chunk_id"], "source": m["source"], "page": m.get("page")} for m in metas]
     return {"answer": reply.get("content", ""), "intent": intent,
             "intent_score": round(intent_score, 3), "refused": False, "sources": sources}
 
