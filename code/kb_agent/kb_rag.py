@@ -331,15 +331,20 @@ def stream_complete_ollama(messages, model=None):
 
 
 def stream_complete(cfg, messages):
-    """优先本地 Ollama(免费不限量),不可用/失败时才走云端 API。"""
-    if _ollama_available():
-        try:
-            for tok in stream_complete_ollama(messages):
-                yield tok
+    """优先云端(智谱 glm-4-flash 免费),失败再回落本地 Ollama。"""
+    got = False
+    try:
+        for tok in stream_complete_cloud(cfg, messages):
+            got = True
+            yield tok
+    except Exception:
+        if got:
             return
-        except Exception:
-            pass  # 本地失败 → 回落云端
-    yield from stream_complete_cloud(cfg, messages)
+    if got:
+        return
+    if _ollama_available():
+        for tok in stream_complete_ollama(messages):
+            yield tok
 
 
 def stream_complete_cloud(cfg, messages):
