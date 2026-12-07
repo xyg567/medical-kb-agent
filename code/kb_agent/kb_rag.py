@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""kb_rag.py — 知识库引擎 v3(混合检索:向量+BM25 融合、意图分类、页码溯源、拒答、多轮)
+r"""kb_rag.py — 知识库引擎 v3(混合检索:向量+BM25 融合、意图分类、页码溯源、拒答、多轮)
 
 数据流:
     corpus\text\*.txt(每页一个文件,文件名带页码)
@@ -51,16 +51,49 @@ INTENTS = {
     '概念':    ['什么是三阴性乳腺癌', 'HER2阳性是什么意思', '什么是淋巴结转移'],
 }
 
-PROMPT = """你是医学科研助手。只依据下面编号的资料段落回答问题,并在引用处标注 [编号]。
-资料里没有的内容,直接回答"资料未提及",禁止编造。
-当前问题类型:{intent},请侧重这类信息组织回答。
-回答要简洁:先给结论,再用要点列出关键信息,总字数控制在 300 字以内。
+PROMPT = """你是"医学知识库"的问答助手。只能依据【资料】里的内容回答,不得使用资料以外的知识。
+写作要求:
+1. 先用一句话给结论,再用 2-4 个要点展开,总字数 200-350。
+2. 每个要点末尾标注来源编号,如 [1];多个来源写 [1][3]。
+3. 资料不足以回答时,直接写"资料未提及",并说明缺什么信息。
+4. 不写资料里没有的剂量、数值、药名;不确定就写"资料未明确"。
+5. 不用 Markdown 表格,不用一级标题。
 
-资料:
+当前问题类型:{intent}
+
+【资料】
 {passages}
 
-问题:{question}
-回答:"""
+【问题】{question}
+
+【回答】"""
+
+
+def doc_name(source):
+    """'乳腺癌诊治指南2026_p034' → '乳腺癌诊治指南2026'"""
+    return re.sub(r'_p\d{3}$', '', str(source))
+
+
+_CITE = re.compile(r'\[(\d+)\]')
+
+
+def validate_citations(text, n_passages):
+    """去掉指向不存在资料的 [n],并在整段没有任何引用时给出提示。
+
+    大模型偶尔会写 [6] 这种资料里没有的编号,或者一个引用都不标。
+    这两种情况都会破坏"可溯源",所以在返回前统一校验一次。
+    """
+    if not text:
+        return text
+    bad = {int(x) for x in _CITE.findall(text) if not 1 <= int(x) <= n_passages}
+    for b in sorted(bad, reverse=True):
+        text = text.replace(f"[{b}]", "")
+    text = re.sub(r"[ \t]+\n", "\n", text).strip()
+    stated_missing = ("未提及" in text) or ("资料未明确" in text)
+    if text and n_passages and not _CITE.search(text) and not stated_missing:
+        text += "\n\n（提示：本条回答未标注引用，以上结论请以来源原文为准。）"
+    return text
+
 
 REWRITE_PROMPT = """把用户的追问改写成独立的完整问题(把省略的主语、指代补全)。
 对话历史:
@@ -259,7 +292,8 @@ def prepare(model, question, retriever):
                 "answer": f"资料未提及({reason}。\n本知识库覆盖:乳腺癌/肺癌/鼻咽癌指南、BI-RADS 图谱。",
                 "intent": intent, "intent_score": round(intent_score, 3), "sources": []}
     passages = "\n".join(
-        f"[{i+1}] (第{m.get('page')}页) {d}" for i, (d, m) in enumerate(zip(docs, metas))
+        f"[{i+1}]（《{doc_name(m.get('source'))}》第 {m.get('page')} 页）{d}"
+        for i, (d, m) in enumerate(zip(docs, metas))
     )
     prompt = PROMPT.format(intent=intent, passages=passages, question=question)
     sources = [{"chunk_id": m["chunk_id"], "source": m["source"], "page": m.get("page")} for m in metas]
@@ -288,7 +322,8 @@ def answer(model, llm, question, retriever):
         return {"answer": p["answer"], "intent": p["intent"],
                 "intent_score": p["intent_score"], "refused": True, "sources": []}
     reply = llm.complete([{"role": "user", "content": p["prompt"]}], tools=[])
-    return {"answer": reply.get("content", ""), "intent": p["intent"],
+    text = validate_citations(reply.get("content", ""), len(p["sources"]))
+    return {"answer": text, "intent": p["intent"],
             "intent_score": p["intent_score"], "refused": False, "sources": p["sources"]}
 
 
@@ -330,16 +365,25 @@ def stream_complete_ollama(messages, model=None):
             break
 
 
+_cloud_down_until = 0.0
+
+
 def stream_complete(cfg, messages):
-    """优先云端(智谱 glm-4-flash 免费),失败再回落本地 Ollama。"""
+    """云端优先(智谱 glm-4-flash),失败回落本地 Ollama。
+
+    云端连续失败后进入 60 秒冷却:冷却期内直接走本地,避免每次提问都先等一轮超时。
+    """
+    global _cloud_down_until
     got = False
-    try:
-        for tok in stream_complete_cloud(cfg, messages):
-            got = True
-            yield tok
-    except Exception:
-        if got:
-            return
+    if getattr(cfg, "configured", False) and time.time() >= _cloud_down_until:
+        try:
+            for tok in stream_complete_cloud(cfg, messages):
+                got = True
+                yield tok
+        except Exception:
+            _cloud_down_until = time.time() + 60
+            if got:
+                return
     if got:
         return
     if _ollama_available():
@@ -349,7 +393,9 @@ def stream_complete(cfg, messages):
 
 def stream_complete_cloud(cfg, messages):
     """OpenAI 兼容接口的流式调用,逐段 yield 增量文本。"""
-    body = {"model": cfg.model, "messages": messages, "stream": True, "temperature": 0.2}
+    body = {"model": cfg.model, "messages": messages, "stream": True,
+            "temperature": getattr(cfg, "temperature", 0.2),
+            "max_tokens": getattr(cfg, "max_tokens", 700)}
     req = urllib.request.Request(
         cfg.base_url + "/chat/completions",
         data=json.dumps(body).encode("utf-8"),
@@ -395,7 +441,7 @@ def answer_stream(model, cfg, question, retriever, mode="extractive"):
     if mode == "extractive":
         r = extractive_answer(model, question, retriever)
         yield json.dumps({"type": "meta", "intent": r["intent"], "refused": r["refused"],
-                          "sources": r["sources"]}, ensure_ascii=False)
+                          "sources": r["sources"], "mode": "extractive"}, ensure_ascii=False)
         txt = r["answer"]
         if r["refused"]:
             yield json.dumps({"type": "token", "content": txt}, ensure_ascii=False)
@@ -407,12 +453,28 @@ def answer_stream(model, cfg, question, retriever, mode="extractive"):
     p = prepare(model, question, retriever)
     if p["refused"]:
         yield json.dumps({"type": "meta", "intent": p["intent"], "refused": True,
-                          "sources": [], "answer": p["answer"]}, ensure_ascii=False)
+                          "sources": [], "answer": p["answer"], "mode": "ai"}, ensure_ascii=False)
         return
     yield json.dumps({"type": "meta", "intent": p["intent"], "refused": False,
-                      "sources": p["sources"]}, ensure_ascii=False)
+                      "sources": p["sources"], "mode": "ai",
+                      "model": getattr(cfg, "model", "")}, ensure_ascii=False)
+    parts = []
     for tok in stream_complete(cfg, [{"role": "user", "content": p["prompt"]}]):
+        parts.append(tok)
         yield json.dumps({"type": "token", "content": tok}, ensure_ascii=False)
+    text = "".join(parts).strip()
+    if not text:
+        # 云端与本地都不可用:退回摘录,至少让用户拿到可核对的原文
+        r = extractive_answer(model, question, retriever)
+        fallback = "（AI 服务暂不可用，已切换为原文摘录）\n\n" + r["answer"]
+        yield json.dumps({"type": "token", "content": fallback}, ensure_ascii=False)
+        yield json.dumps({"type": "final", "text": fallback, "citations_ok": False,
+                          "fallback": True}, ensure_ascii=False)
+        yield json.dumps({"type": "done"}, ensure_ascii=False)
+        return
+    cleaned = validate_citations(text, len(p["sources"]))
+    yield json.dumps({"type": "final", "text": cleaned,
+                      "citations_ok": bool(_CITE.search(cleaned))}, ensure_ascii=False)
     yield json.dumps({"type": "done"}, ensure_ascii=False)
 
 

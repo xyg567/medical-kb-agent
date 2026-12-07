@@ -27,6 +27,8 @@ class Config:
     model: str
     timeout: int
     session_id: str = ""
+    temperature: float = 0.2      # 生成温度:医疗问答要稳,默认偏低
+    max_tokens: int = 700         # 单次回答上限;提示词要求 200-350 字,留一倍余量
 
     @property
     def configured(self) -> bool:
@@ -78,4 +80,6 @@ def load_config(root: str) -> Config:
         model=model or "deepseek-chat",
         timeout=int(os.environ.get("LLM_TIMEOUT", "60")),
         session_id=session,
+        temperature=float(os.environ.get("LLM_TEMPERATURE", "0.2")),
+        max_tokens=int(os.environ.get("LLM_MAX_TOKENS", "700")),
     )

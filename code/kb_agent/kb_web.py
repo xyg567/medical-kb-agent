@@ -31,6 +31,25 @@ MODEL = kb_rag.load_model()
 COLLECTION = kb_rag.get_collection()
 RETRIEVER = kb_rag.Retriever(MODEL, COLLECTION)
 
+# 领域标签:给每个来源文档归一个病种/领域,前端徽章和后续多领域扩展都用它
+DOMAIN_RULES = [
+    ('乳腺影像', '乳腺影像'),
+    ('乳腺癌', '乳腺癌'),
+    ('肺癌', '肺癌'),
+    ('鼻咽癌', '鼻咽癌'),
+    ('高血压', '高血压'),
+    ('心脏', '心血管'),
+    ('冠心病', '心血管'),
+    ('肝癌', '肝癌'),
+]
+
+
+def domain_of(source):
+    for key, name in DOMAIN_RULES:
+        if key in str(source):
+            return name
+    return '其他'
+
 
 def run_llm():
     cfg = kb_rag.load_config(os.path.join(ROOT, '..', 'week1_demo'))
@@ -79,12 +98,24 @@ b{color:#7dd3fc}
 .modal img{max-width:92vw;max-height:92vh;border-radius:8px;background:#fff}
 .modal.open{display:flex}
 #toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:#065f46;color:#d1fae5;padding:8px 16px;border-radius:8px;font-size:13px;display:none;z-index:10}
+.msg .meta{font-size:11px;color:#94a3b8;margin-bottom:6px}
+.msg .meta b{color:#38bdf8}
+.msg .meta .ai{color:#a7f3d0}
+.cursor{display:inline-block;width:7px;height:14px;background:#38bdf8;vertical-align:-2px;margin-left:2px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+sup.c{color:#7dd3fc;font-size:10px;padding:0 1px}
+.domains{display:flex;justify-content:center;gap:6px;flex-wrap:wrap;margin:8px 0 18px}
+.dom{font-size:11px;color:#cbd5e1;background:#111c30;border:1px solid #334155;border-radius:999px;padding:3px 10px}
+#aiTag{font-size:11px;color:#a7f3d0;background:#052e24;padding:3px 9px;border-radius:20px}
+.copy{float:right;font-size:11px;color:#94a3b8;cursor:pointer}
+.copy:hover{color:#38bdf8}
 </style></head><body>
-<header><h1>🏥 医疗知识库 · 智能问答</h1><span class="badge" id="stat">加载中…</span>
+<header><h1>🏥 医疗知识库 · 智能问答</h1><span class="badge" id="stat">加载中…</span><span id="aiTag">AI 检测中…</span>
 <button class="ghost" onclick="wipe()" style="margin-left:auto">新对话</button></header>
 <div id="hero">
  <div class="t1">👋 你好，我是医疗知识库助手</div>
- <div class="t2">已收录乳腺癌 / 肺癌 / 鼻咽癌指南 · BI-RADS 图谱，共 4804 个可溯源片段<br>支持上传新 PDF(文字版秒解析，扫描版自动 OCR)，也可直接把 PDF 拖进页面</div>
+ <div class="t2" id="heroStat">正在加载语料统计…</div>
+ <div class="domains" id="domains"></div>
  <div class="caps"><span class="cap">🧠 图谱+检索 双引擎</span><span class="cap">📄 页码级溯源</span><span class="cap">⚡ 流式输出</span><span class="cap">🔁 多轮追问</span><span class="cap">🚫 诚实拒答</span></div>
  <div class="exs">试试直接问：
   <button class="ex" onclick="sendEx('乳腺癌的内分泌治疗')">乳腺癌的内分泌治疗</button>
@@ -102,51 +133,80 @@ b{color:#7dd3fc}
 <div class="modal" id="m" onclick="this.classList.remove('open')"><img id="mi" src=""></div>
 <div id="toast"></div>
 <script>
-let hist=[];let busy=false;let mode='extractive';
+let hist=[],busy=false,mode='extractive',t0=0;
 function toggleMode(){mode=mode==='extractive'?'ai':'extractive';
  document.getElementById('modeBtn').textContent=mode==='extractive'?'📄 摘录':'🧠 AI总结';}
 function md(t){return t.replace(/\\*\\*([^*]+)\\*\\*/g,'<b>$1</b>').replace(/^\\s*-\\s+(.+)$/gm,'• $1')}
+function cite(t){return md(t).replace(/\\[(\\d+)\\]/g,'<sup class="c">[$1]</sup>')}
+function shortDoc(s){return (s||'').replace(/_p\\d{3}$/,'').replace(/[\\s（(].*$/,'').replace(/(20\\d{2})?年版?$/,'').slice(0,10)}
+function metaLine(m){m=m||{};let s='意图:<b>'+(m.intent||'?')+'</b>';
+ if(m.mode==='ai')s+=' · <span class="ai">AI 生成</span>';
+ else if(m.mode==='extractive')s+=' · 原文';
+ if(m.refused)s+=' · 拒答';
+ if(m.elapsed!=null)s+=' · '+m.elapsed+'s';
+ return '<div class="meta">'+s+'</div>'}
 function toast(s){const t=document.getElementById('toast');t.textContent=s;t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
-function add(role,html,srcs){const d=document.createElement('div');d.className='msg '+role;d.innerHTML=html;
- if(srcs&&srcs.length){const s=document.createElement('div');s.className='srcs';
-  srcs.forEach(x=>{const a=document.createElement('span');a.className='src';a.textContent='第'+(x.page||'?')+'页';
-   a.onclick=()=>openPage(x.source,x.page);s.appendChild(a)});d.appendChild(s)}
+function add(role,html){const d=document.createElement('div');d.className='msg '+role;d.innerHTML=html;
  document.getElementById('chat').appendChild(d);document.getElementById('chat').scrollTop=1e9;return d}
 function openPage(src,pg){document.getElementById('mi').src='/page/'+encodeURIComponent(src)+'/'+pg;document.getElementById('m').classList.add('open')}
 function sendEx(t){document.getElementById('q').value=t;ask()}
+function renderBot(w,meta,text,kgans,elapsed){
+ const m=Object.assign({},meta||{},{elapsed:elapsed});
+ w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+metaLine(m)+cite(text||'');
+ if(meta&&!meta.refused&&meta.sources&&meta.sources.length){
+  const s=document.createElement('div');s.className='srcs';
+  meta.sources.forEach(x=>{const a=document.createElement('span');a.className='src';
+   a.textContent='第'+(x.page||'?')+'页 · '+shortDoc(x.source);a.title=x.source;
+   a.onclick=()=>openPage(x.source,x.page);s.appendChild(a)});
+  w.appendChild(s)}
+ const c=document.createElement('span');c.className='copy';c.textContent='复制';
+ c.onclick=()=>{navigator.clipboard.writeText(text||'');toast('已复制')};w.appendChild(c);
+}
 async function ask(){if(busy)return;const q=document.getElementById('q').value.trim();if(!q)return;
  document.getElementById('hero').style.display='none';
- add('user',md(q));document.getElementById('q').value='';busy=true;
- const w=add('bot','<span class="spin"></span>正在检索…');
+ add('user',md(q));document.getElementById('q').value='';busy=true;t0=Date.now();
+ const w=add('bot','<span class="spin"></span>检索中…');
  let txt='',meta=null,kgans=null;
  try{
-  const ctrl=new AbortController();const to=setTimeout(()=>ctrl.abort(),45000);
- const r=await fetch('/ask/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist,mode:mode}),signal:ctrl.signal});
- clearTimeout(to);
+  const ctrl=new AbortController();const to=setTimeout(()=>ctrl.abort(),90000);
+  const r=await fetch('/ask/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist,mode:mode}),signal:ctrl.signal});
+  clearTimeout(to);
   const reader=r.body.getReader();const dec=new TextDecoder();let buf='';
   while(true){const {done,value}=await reader.read();if(done)break;buf+=dec.decode(value,{stream:true});
    let i;while((i=buf.indexOf('\\n\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+2);
     if(!line.startsWith('data:'))continue;
     let ev;try{ev=JSON.parse(line.slice(5).trim())}catch(e){continue}
     if(ev.type==='kg'){kgans=ev.answer;w.innerHTML='<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div><span class="spin"></span>指南检索中…'}
-    else if(ev.type==='meta'){meta=ev;const it='<span class="intent">意图:'+ev.intent+(ev.refused?' · 拒答':'')+'</span><br>';
-      w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+it+(ev.refused?md(ev.answer||''):'<span class="spin"></span>生成中…');}
-    else if(ev.type==='token'){txt+=ev.content;w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+'<span class="intent">意图:'+(meta?meta.intent:'')+'</span><br>'+md(txt)}
-    else if(ev.type==='done'){w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+'<span class="intent">意图:'+(meta?meta.intent:'')+'</span><br>'+md(txt)}
+    else if(ev.type==='meta'){meta=ev;if(ev.refused)txt=ev.answer||'';
+      w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+metaLine(ev)+(ev.refused?cite(ev.answer||''):'<span class="spin"></span>生成中…')}
+    else if(ev.type==='token'){txt+=ev.content;w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+metaLine(meta||{})+cite(txt)+'<span class="cursor"></span>'}
+    else if(ev.type==='final'){txt=ev.text}
    }
   }
-  if(!meta&&!txt){w.innerHTML='<span style="color:#f87171">服务无响应,请重试(或先 Ctrl+F5)</span>';busy=false;hist.push({role:'user',content:q},{role:'assistant',content:''});return}
-  if(meta&&!meta.refused&&meta.sources&&meta.sources.length){const s=document.createElement('div');s.className='srcs';
-   meta.sources.forEach(x=>{const a=document.createElement('span');a.className='src';a.textContent='第'+(x.page||'?')+'页';
-    a.onclick=()=>openPage(x.source,x.page);s.appendChild(a)});w.appendChild(s)}
+  if(!meta&&!txt){w.innerHTML='<span style="color:#f87171">服务无响应，请重试（或先 Ctrl+F5）</span>';busy=false;return}
+  renderBot(w,meta,txt,kgans,((Date.now()-t0)/1000).toFixed(1));
   hist.push({role:'user',content:q},{role:'assistant',content:txt});if(hist.length>6)hist=hist.slice(-6);
- }catch(e){w.innerHTML='<span style="color:#f87171">请求失败:'+(e&&e.name==='AbortError'?'超时,请重试':e)+'</span>'}busy=false}
+ }catch(e){w.innerHTML='<span style="color:#f87171">请求失败：'+(e&&e.name==='AbortError'?'超时，请重试':e)+'</span>'}busy=false}
 function wipe(){hist=[];document.getElementById('chat').innerHTML='';document.getElementById('hero').style.display='block';}
 async function up(){const f=document.getElementById('f');if(!f||!f.files[0])return;
- const fd=new FormData();fd.append('file',f.files[0]);toast('上传解析中…(OCR 可能较久)');
- const r=await fetch('/upload',{method:'POST',body:fd});const j=await r.json();
- toast(j.ok?('完成:新增'+j.new_chunks+'块,库共'+j.total_chunks+'块'):('失败:'+(j.error||'?')));refreshStat()}
-async function refreshStat(){try{const j=await(await fetch('/stats')).json();document.getElementById('stat').textContent=j.docs+' 块 · '+j.sources+' 份指南'}catch(e){}}
+ const fd=new FormData();fd.append('file',f.files[0]);toast('上传解析中…（OCR 可能较久）');
+ try{const r=await fetch('/upload',{method:'POST',body:fd});const j=await r.json();
+  toast(j.ok?('完成：新增'+j.new_chunks+' 块，库共 '+j.total_chunks+' 块'):('失败：'+(j.error||'?')));refreshStat()}
+ catch(e){toast('上传失败：'+e)}}
+async function refreshStat(){
+ try{
+  const j=await(await fetch('/stats')).json();
+  document.getElementById('stat').textContent=j.docs+' 块 · '+j.sources+' 份资料';
+  const h=await(await fetch('/health')).json();
+  const tag=document.getElementById('aiTag');
+  if(h.llm&&h.llm.configured){tag.textContent='AI: '+h.llm.model;tag.title='大模型已接通，AI 模式可用'}
+  else{tag.textContent='AI 未配置';tag.style.color='#fca5a5';tag.style.background='#3b0a0a'}
+  const names=Object.keys(j.domains||{});
+  const doms=document.getElementById('domains');
+  if(doms&&names.length){doms.innerHTML=names.map(k=>'<span class="dom">'+k+' · '+j.domains[k]+' 块</span>').join('')}
+  const hs=document.getElementById('heroStat');
+  if(hs){hs.textContent='已收录 '+j.sources+' 份资料、'+j.docs+' 个可溯源片段'+(names.length?'，覆盖 '+names.join(' / '):'')+'；支持上传新 PDF（文字版秒解析，扫描版自动 OCR）'}
+ }catch(e){}}
 refreshStat();
 // 拖拽 PDF 到页面即上传
 document.addEventListener('dragover',e=>{e.preventDefault()});
@@ -166,7 +226,22 @@ def index():
 @app.route('/stats')
 def stats():
     docs = {re.sub(r'_p\d{3}$', '', m['source']) for m in RETRIEVER.metas}
-    return jsonify({'docs': len(RETRIEVER.docs), 'sources': len(docs)})
+    domains = {}
+    for m in RETRIEVER.metas:
+        d = domain_of(m['source'])
+        domains[d] = domains.get(d, 0) + 1
+    return jsonify({'docs': len(RETRIEVER.docs), 'sources': len(docs), 'domains': domains})
+
+
+@app.route('/health')
+def health():
+    cfg = CFG
+    return jsonify({
+        'ok': True,
+        'llm': {'configured': bool(cfg.configured), 'model': cfg.model,
+                'base_url': cfg.base_url, 'temperature': cfg.temperature},
+        'chunks': COLLECTION.count(),
+    })
 
 
 @app.route('/ask', methods=['POST'])
