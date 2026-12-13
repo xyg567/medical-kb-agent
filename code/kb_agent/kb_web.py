@@ -213,7 +213,8 @@ sup.c:hover{color:#fff;background:#1d4ed8;border-radius:3px}
 </div>
 </div>
 <footer><input type="file" id="f" accept=".pdf" style="display:none" onchange="up()"/>
-<input id="q" placeholder="问一句，例如：乳腺癌的内分泌治疗" onkeydown="if(event.key==='Enter')ask()"/>
+<input id="q" list="termList" placeholder="问一句，例如：乳腺癌的内分泌治疗" onkeydown="if(event.key==='Enter')ask()"/>
+<datalist id="termList"></datalist>
 <button id="upbtn" title="上传 PDF 指南" onclick="document.getElementById('f').click()">📎 上传 PDF</button>
 <button id="modeBtn" title="切换回答模式" onclick="toggleMode()">📄 摘录</button>
 <button onclick="ask()">发送</button></footer>
@@ -409,9 +410,19 @@ async function refreshStat(){
    vz.innerHTML='<div class="vt">语料分布</div>'+ent.map(([k,v])=>
      '<div class="vb"><span title="'+k+'">'+k+'</span><i style="width:'+Math.max(6,Math.round(v/max*88))+'%"></i><em>'+v+'</em></div>').join('');
   }
+  loadTerms();
   const hs=document.getElementById('heroStat');
   if(hs){hs.textContent='已收录 '+j.sources+' 份资料、'+j.docs+' 个可溯源片段'+(names.length?'，覆盖 '+names.join(' / '):'')+'；支持上传新 PDF（文字版秒解析，扫描版自动 OCR）'}
  }catch(e){}}
+async function loadTerms(){
+ try{
+  if(window.__termsLoaded)return; window.__termsLoaded=true;
+  const t=await(await fetch('/terms')).json();
+  const dl=document.getElementById('termList'); if(!dl)return;
+  const all=[].concat(t.drug||[],t.exam||[],t.disease||[],t.therapy||[]);
+  dl.innerHTML=all.slice(0,300).map(x=>'<option value="'+x.replace(/"/g,'&quot;')+'">').join('');
+ }catch(e){}
+}
 refreshStat();
 // 拖拽 PDF 到页面即上传
 document.addEventListener('dragover',e=>{e.preventDefault()});
@@ -458,6 +469,37 @@ def coverage():
         d = domain_of(m['source'])
         cover['domains'][d] = cover['domains'].get(d, 0) + 1
     return jsonify(cover)
+
+
+TERMS_PATH = os.path.join(PROJ, 'data', 'terms.json')
+_TERMS = {}
+
+
+def load_terms():
+    global _TERMS
+    if _TERMS:
+        return _TERMS
+    try:
+        with open(TERMS_PATH, encoding='utf-8') as fh:
+            _TERMS = json.load(fh)
+    except Exception:
+        _TERMS = {}
+    return _TERMS
+
+
+@app.route('/terms')
+def terms_api():
+    """术语索引：默认返回全部（供输入框补全），带 q 时做前缀/包含过滤。"""
+    data = load_terms()
+    q = str(request.args.get('q') or '').strip()
+    if not q:
+        return jsonify(data)
+    out = {}
+    for kind, items in data.items():
+        hit = [t for t in items if q in t]
+        if hit:
+            out[kind] = hit[:10]
+    return jsonify(out)
 
 
 @app.route('/ask', methods=['POST'])
