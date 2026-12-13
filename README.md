@@ -1,81 +1,122 @@
-# 医疗项目
+# 医疗知识库问答系统（医学知识库 · 智能问答）
 
-医学科研智能体 · 医疗问答（知识库）方向（RAG 线）
+把医学指南 PDF 变成**可问答、可溯源、会拒答**的知识库：每个答案都能回到具体文件的某一页，资料里没有的直接说明不覆盖。
 
-## 一、目录就四大类
+- 语料：4 份中文指南，767 页（有效文本 747 页），**4804 个可检索块**
+- 检索：向量（bge-small-zh）+ 关键词（BM25），RRF 融合
+- 生成：OpenAI 兼容接口（默认 glm-4-flash），强制带引用编号
+- 检索前有**领域闸门**，资料外的问题直接拒答并说明覆盖范围
+- 多轮对话带**三层记忆**（短期原话 / 中期摘要 / 长期主题）
 
-```
-D:\medproject\
-│
-├── code\                    ←【代码】
-│   ├── week1_demo\          第 1 周 demo（双击根目录 演示.cmd 就能跑）
-│   └── kb_agent\            第 2 周起的知识库 Agent 知识库 Agent（W2 起写 RAG）
-│
-├── data\                    ←【医学资料】W3 开始放指南/说明书 txt
-│
-├── docs\                    ←【一切文档】
-│   ├── 第1周任务清单.md      组长的考卷：任务、验收 4 条、周报格式
-│   ├── 学习路线_W1-W8.md     8 周路线：W2 手写 RAG 全链路
-│   ├── ENV.md               环境/踩坑全记录（403、402、400、pandas、GBK…）
-│   ├── 第一周作业_….docx     学习笔记版作业
-│   └── 脚本\                 一次性工具脚本
-│
-├── env\                     ←【环境】
-│   ├── .venv\               Python 3.12.13 + 167 个包
-│   ├── uv-cache\            下载缓存（可整删）
-│   ├── uv.exe               装包工具
-│   ├── requirements.txt         组长版依赖（第 1 周 3 个包）
-│   ├── requirements-full.txt    完整依赖（整个项目）
-│   └── requirements.lock.txt    精确版本锁定
-│
-├── .env                     大模型 Key（根目录，组长约定的位置）
-├── 演示.cmd                 双击 = 固定演示
-└── 提问.cmd                 双击 = 自由提问
-```
+## 一、能力清单
 
-其余都是程序自用的：`.git\`、`.vscode\`、`.env.example`、`.gitignore`。**日常只需要碰 `code\`、`docs\`、两个 .cmd。**
-
-## 二、组长要求 vs 现状（对账表）
-
-| 组长的要求（docs\第1周任务清单.md） | 现状 | 状态 |
-|---|---|---|
-| demo 放 `code\week1_demo\` | demo 本体已搬入 | ✅ |
-| Key 放根目录 `.env` | 已在根目录 `.env`，程序自动找到 | ✅ |
-| 大模型调一次 | OpenCode Go 通道实测可用（OpenAI 兼容） | ✅ |
-| demo 工具 = **本地文档检索** | 现有工具是 PubMed + 计算器 | ❌ 待补 |
-| 环境 = **conda + Python 3.11** | 现为 env\.venv（3.12.13） | ❌ 版本不符 |
-| `data\` 放医学 txt | 空的 | ❌ 检索工具要用 |
-| 代码推 GitHub | 未建仓库未推送 | ❌ 待办 |
-| 周报（Word 四块）周日 11/8 交 | 未写（材料已齐，可起草） | ❌ 待写 |
-
-**验收 4 条**：① `python -V`=3.11.x ② demo 能回答本地文档问题并说出出处 ③ 代码在 GitHub ④ 周报已发。
-
-## 三、怎么跑
-
-```powershell
-cd D:\medproject
-.\env\.venv\Scripts\python.exe code\week1_demo\main.py --selftest   # 自检（不花额度）
-.\演示.cmd                                                           # 双击演示
-```
-
-装包（三个参数缺一不可，原因见 docs\ENV.md）：
-
-```powershell
-$env:TMP="D:\medproject\env\tmp"; $env:TEMP=$env:TMP
-.\env\uv.exe pip install --cache-dir env\uv-cache --python env\.venv\Scripts\python.exe --default-index https://pypi.org/simple 包名
-```
-
-## 四、环境状态
-
-| 工具 | 状态 |
+| 能力 | 说明 |
 |---|---|
-| Python venv | ✅ env\.venv（3.12.13 / 167 包，2026-11-05 重建验证） |
-| conda 3.11 | ❌ 组长验收口径要 conda，未装（装则放 D:\miniconda3） |
-| Git | ✅ 2.53（仓库已 init，首次提交=组长） |
-| VS Code | ✅ 1.121，解释器已指向 env\.venv |
+| PDF 解析 | 文字型用 PyMuPDF 按页抽取；扫描件走 RapidOCR（支持断点续跑） |
+| 按页切块 | 160 字一块、重叠 30 字；`chunk_id = 文件名#块号`，文件名含页码 → 可溯源到页 |
+| 混合检索 | 向量 + 中文 BM25 双路，RRF 融合；意图分类 6 类 + 开放问题 |
+| 两种回答 | 摘录模式（约 0.15 秒，直接给原文 + 页码）/ AI 模式（流式生成，带 `[n]` 引用） |
+| 页码溯源 | 回答底部来源卡「页码 + 书名」，点开看 PDF 原页截图 |
+| 领域闸门 | 检索前判定：库内放行，库外（肝癌/糖尿病/高血压/感冒等）直接拒答 |
+| 拒答解释 | 说明为什么拒、本库覆盖哪几本书、可以怎么问 |
+| 三层记忆 | 短期最近 4 轮原话、中期 150 字摘要、长期病种关注；追问可继承主题 |
+| 增量入库 | 上传新 PDF 自动判定类型并入库，几秒内可检索 |
+| 引用校验 | 剔除越界编号、同组排序去重、无引用时提示 |
 
-## 五、本周任务与路线
+## 二、架构
 
-- 本周：`docs\第1周任务清单.md`（截止周日 11/8 周报）
-- W2–W8：`docs\学习路线_W1-W8.md`（RAG 全链路 → 语料 → 检索优化 → 引用/拒答 → 评测 → 接口 → 文档）
-- 统一接口 JSON 契约已定（见学习路线文末）
+```
+离线建库
+  指南 PDF ──► 解析 / OCR ──► 清洗 + 切块 ──► bge 向量化 ──► Chroma（4804 块）
+                                                              │
+在线问答                                                      ▼
+  提问 ──► 领域闸门 ──► 意图分类 ──► 混合检索(向量+BM25) ──► 拒答判定
+                                                              │
+                                     ┌────────────────────────┴──────────┐
+                                     ▼                                   ▼
+                              摘录模式（原文+页码）              AI 模式（流式 + 引用校验）
+                                     └──────────────► 答案 + 页码按钮（点开看原页）
+```
+
+记忆：`data/memory/<会话id>.json`，短期 `turns` / 中期 `summary` / 长期 `topics`，每次回答后回写。
+
+## 三、快速开始
+
+```powershell
+# 1) 依赖（本机约定：项目内 venv）
+.\env\.venv\Scripts\python.exe -m pip install -r env\requirements-full.txt
+
+# 2) 配置大模型（复制 .env.example 为 .env，填 Key）
+#    LLM_BASE_URL / LLM_API_KEY / LLM_MODEL
+
+# 3) 建库（已有 corpus/chroma 可跳过）
+.\env\.venv\Scripts\python.exe code\kb_agent\kb_rag.py ingest
+
+# 4) 启动网页
+.\env\.venv\Scripts\python.exe code\kb_agent\kb_web.py
+#    浏览器打开 http://127.0.0.1:5001
+```
+
+也可双击 `demo_env\演示_知识库.bat` 一键起服务并打开浏览器。
+
+命令行问答：
+
+```powershell
+.\env\.venv\Scripts\python.exe code\kb_agent\kb_rag.py "乳腺癌的内分泌治疗"
+```
+
+## 四、目录结构
+
+```
+code/kb_agent/
+├── kb_rag.py        检索引擎：切块 / 向量 / BM25 / 意图 / 闸门 / 拒答 / 记忆拼装 / 生成
+├── kb_web.py        网页服务：聊天页 / 流式接口 / 上传 / 页码截图 / 统计 / 健康检查
+├── memory.py        三层记忆：读写、摘要触发、主题累计
+├── extract_pdfs.py  文字型 PDF → 按页 txt
+├── ocr_pdf.py       扫描型 PDF → OCR → 按页 txt（断点续跑）
+├── eval_qa.py       评测：资料内命中 / 资料外拒答
+└── eval_recall.py   评测：纯向量 vs 混合检索的 source-hit@5
+
+corpus/              原始 PDF、按页 txt、Chroma 向量库、页码截图（体积大，不入库）
+docs/                周报、交接文档、执行手册、配图与生成脚本
+demo_env/            一键启动、演示资料、清理脚本
+```
+
+## 五、评测（2026-12-13）
+
+| 指标 | 结果 |
+|---|---|
+| 资料内命中（12 题） | 12/12 |
+| 资料外拒答（8 题） | 8/8 |
+| 检索 source-hit@5 | 92%（纯向量 92%，混合 92%） |
+| 引用编号合规（10 条） | 10/10 |
+| AI 回答耗时 | 7–9 秒 |
+| 摘录模式耗时 | 约 0.15 秒 |
+
+复跑：
+
+```powershell
+.\env\.venv\Scripts\python.exe code\kb_agent\eval_qa.py
+.\env\.venv\Scripts\python.exe code\kb_agent\eval_recall.py
+```
+
+## 六、已知限制
+
+1. **语料窄**：只有乳腺、肺、鼻咽三个肿瘤方向和一本影像图谱；心血管等常见病暂不支持，闸门会直接拒答。
+2. **扫描件 OCR 有噪声**：页眉偶有残留，未做人工校对。
+3. **页码口径**：网页显示 PDF 页序，与指南印刷页码差封面/目录页数。
+4. **长期记忆只存主题**，不存事实；事实记忆（可检索的结论）尚未实现。
+5. **16GB 内存约束**：Neo4j 图谱、本地 7B、向量模型不能同时常驻，图谱引擎默认关闭。
+
+## 七、路线图
+
+- [ ] 语料扩到心血管（心脏病、高血压指南），闸门词表同步扩
+- [ ] 长期记忆升级为可检索的事实记忆
+- [ ] 智能统计分析：指南数值指标的描述统计与组间对比
+- [ ] 评测扩到 35 题（含多轮与记忆用例），出评测报告
+- [ ] 接口文档：参数、返回结构、出处字段、错误码
+
+## 八、说明
+
+- 指南 PDF 与解析文本因体积和版权未入库，放在本地 `corpus/`。
+- `.env` 含密钥，已在 `.gitignore` 中，仓库只提交 `.env.example`。
