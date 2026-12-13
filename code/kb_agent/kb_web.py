@@ -129,8 +129,33 @@ sup.c{color:#7dd3fc;font-size:10px;padding:0 1px}
 .sess:hover .del{display:block}
 .sess .del:hover{color:#f87171}
 #main{flex:1;display:flex;flex-direction:column;min-width:0}
-@media(max-width:860px){#side{display:none}}
-/* 覆盖矩阵 */
+@media(max-width:860px){
+ #side{position:fixed;left:0;top:0;bottom:0;z-index:30;width:250px;flex:0 0 250px;
+       transform:translateX(-101%);transition:transform .22s ease;box-shadow:0 0 24px rgba(0,0,0,.5)}
+ #side.open{transform:none}
+ #menuBtn{display:inline-block}
+ #mask{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:29;display:none}
+ #mask.on{display:block}
+ .cover{flex-direction:column}
+ header{padding:10px 12px;gap:8px}
+ header h1{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ header .badge{display:none}
+ #aiTag{display:none}
+ header .ghost{padding:6px 9px;font-size:12px;white-space:nowrap;flex:0 0 auto}
+ footer{padding:8px 10px;gap:6px}
+ footer button{padding:10px 10px;font-size:12px;white-space:nowrap}
+ #q{padding:10px 12px;font-size:13px;min-width:0}
+ .msg{max-width:100%}
+ #hero{padding:22px 14px 6px}
+ #hero .t1{font-size:18px}
+}
+#menuBtn{display:none;background:transparent;border:1px solid var(--line);border-radius:8px;color:var(--txt);padding:6px 10px;cursor:pointer;font-size:14px}
+/* 回答卡片化 */
+.msg.bot .concl{font-size:15px;line-height:1.7;font-weight:600;color:#f1f5f9;
+ padding-left:10px;border-left:3px solid var(--accent);margin-bottom:10px}
+.msg.bot .pts{line-height:1.75}
+.msg.bot .evh{font-size:10.5px;color:#64748b;letter-spacing:.08em;margin:12px 0 6px}
+.msg.bot .evh:before{content:"— "}
 .cover{display:flex;gap:10px;justify-content:center;margin:4px auto 16px;max-width:680px;text-align:left}
 .cover .col{flex:1;background:#0b1220;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
 .cover .h{font-size:11.5px;font-weight:600;margin-bottom:6px}
@@ -158,7 +183,7 @@ sup.c:hover{color:#fff;background:#1d4ed8;border-radius:3px}
 .vb i{height:6px;background:linear-gradient(90deg,#1d4ed8,#38bdf8);border-radius:3px;min-width:4px}
 .vb em{font-style:normal;color:#64748b;margin-left:auto}
 </style></head><body>
-<header><h1>🏥 医疗知识库 · 智能问答</h1><span class="badge" id="stat">加载中…</span><span id="aiTag">AI 检测中…</span>
+<header><button id="menuBtn" onclick="openSide()">☰</button><h1>🏥 医疗知识库 · 智能问答</h1><span class="badge" id="stat">加载中…</span><span id="aiTag">AI 检测中…</span>
 <button class="ghost" onclick="wipe()" style="margin-left:auto">新对话</button></header>
 <div class="app">
 <aside id="side">
@@ -166,6 +191,7 @@ sup.c:hover{color:#fff;background:#1d4ed8;border-radius:3px}
  <div id="sessList"></div>
  <div id="viz"></div>
 </aside>
+<div id="mask" onclick="closeSide()"></div>
 <div id="main">
 <div id="hero">
  <div class="t1">👋 你好，我是医疗知识库助手</div>
@@ -262,6 +288,8 @@ function showTip(el,s){
  tip.style.top=(below>h? r.bottom+8 : Math.max(8,r.top-h-8))+'px';
 }
 function hideTip(){document.getElementById('tip').style.display='none'}
+function openSide(){document.getElementById('side').classList.add('open');document.getElementById('mask').classList.add('on')}
+function closeSide(){document.getElementById('side').classList.remove('open');document.getElementById('mask').classList.remove('on')}
 function bindCite(w,srcs){
  curSources=srcs||curSources;
  w.querySelectorAll('sup.c').forEach(el=>{
@@ -285,6 +313,14 @@ function add(role,html){const d=document.createElement('div');d.className='msg '
  document.getElementById('chat').appendChild(d);document.getElementById('chat').scrollTop=1e9;return d}
 function openPage(src,pg){document.getElementById('mi').src='/page/'+encodeURIComponent(src)+'/'+pg;document.getElementById('m').classList.add('open')}
 function sendEx(t){document.getElementById('q').value=t;ask()}
+function bodyHtml(text,m){
+ if(!text)return '';
+ if(m&&m.mode==='extractive')return cite(text);
+ const i=text.indexOf('。');
+ if(i<0||i>140)return cite(text);
+ const c=text.slice(0,i+1),rest=text.slice(i+1).trim();
+ return '<div class="concl">'+cite(c)+'</div>'+(rest?'<div class="pts">'+cite(rest)+'</div>':'');
+}
 function renderBot(w,meta,text,kgans,elapsed){
  const m=Object.assign({},meta||{},{elapsed:elapsed});
  if(meta&&meta.refused){w.classList.add('refuse');
@@ -293,8 +329,9 @@ function renderBot(w,meta,text,kgans,elapsed){
    '<div class="meta">意图:<b>'+(meta.intent||'?')+'</b> · 拒答'+(rc?'<span class="rc">'+rc+'</span>':'')+
    (elapsed?' · '+elapsed+'s':'')+'</div>'+cite(text||'')}
  else{
-  w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+metaLine(m)+cite(text||'')}
+  w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+metaLine(m)+bodyHtml(text||'',m)}
  if(meta&&!meta.refused&&meta.sources&&meta.sources.length){
+  const eh=document.createElement('div');eh.className='evh';eh.textContent='证据 · 原文定位';w.appendChild(eh);
   const s=document.createElement('div');s.className='srcs';
   meta.sources.forEach(x=>{const a=document.createElement('span');a.className='src';
    a.textContent='第'+(x.page||'?')+'页 · '+shortDoc(x.source);a.title=x.source;
