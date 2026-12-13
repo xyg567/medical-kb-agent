@@ -45,23 +45,45 @@ COLLECTION = 'medkb'
 # ---------------------------------------------------------------- 领域闸门
 # 库内覆盖的病种/文档主题（正向词表）：命中即放行
 LIB_TERMS = [
-    '乳腺癌', '乳腺', 'BI-RADS', '乳腺影像', '钼靶', '乳腺超声',
-    '肺癌', '肺结节', '非小细胞', '小细胞肺癌',
+    '乳腺癌', '乳腺', 'BI-RADS', '乳腺影像', '钼靶', '乳腺超声', '浸润性', '原位癌',
+    '肺癌', '肺结节', '非小细胞', '小细胞肺癌', 'EGFR', 'ALK',
     '鼻咽癌', '鼻咽', 'NPC',
 ]
-# 明确不在本库范围的高发病种（负向词表）：命中且无正向词 → 直接拒答
-OUT_TERMS = {
-    '肝癌': '肝癌', '肝硬化': '肝病', '糖尿病': '糖尿病', '血糖': '糖尿病',
-    '高血压': '高血压', '血压': '高血压', '冠心病': '心血管', '心梗': '心血管',
-    '心肌梗死': '心血管', '心律失常': '心血管', '心衰': '心血管',
-    '感冒': '上呼吸道感染', '流感': '上呼吸道感染', '发热': '发热',
-    '胃炎': '消化系统', '胃溃疡': '消化系统', '阑尾炎': '外科',
-    '脑梗': '神经系统', '中风': '神经系统', '偏头痛': '神经系统',
-    '骨折': '骨科', '痛风': '代谢', '甲亢': '内分泌', '肾病': '肾脏',
-    '哮喘': '呼吸系统', '脱发': '皮肤科', '湿疹': '皮肤科',
+# 邻近病种（同为肿瘤但本库没有）：单独归类，拒答理由更准确
+NEARBY_TERMS = {
+    '甲状腺癌': '甲状腺癌', '胃癌': '胃癌', '结直肠癌': '结直肠癌', '肠癌': '结直肠癌',
+    '食管癌': '食管癌', '宫颈癌': '宫颈癌', '卵巢癌': '卵巢癌', '子宫内膜癌': '子宫内膜癌',
+    '前列腺癌': '前列腺癌', '膀胱癌': '膀胱癌', '肾癌': '肾癌', '胰腺癌': '胰腺癌',
+    '肝癌': '肝癌', '淋巴瘤': '淋巴瘤', '白血病': '白血病', '骨髓瘤': '骨髓瘤',
+    '黑色素瘤': '黑色素瘤', '骨肉瘤': '骨肉瘤', '胶质瘤': '脑肿瘤', '脑瘤': '脑肿瘤',
+    '喉癌': '喉癌', '口腔癌': '口腔癌', '皮肤癌': '皮肤癌', '胆囊癌': '胆囊癌',
 }
+# 非肿瘤的常见病：本库同样不覆盖
+OUT_TERMS = {
+    '糖尿病': '糖尿病', '血糖': '糖尿病', '高血压': '高血压', '血压': '高血压',
+    '冠心病': '心血管', '心梗': '心血管', '心肌梗死': '心血管', '心律失常': '心血管',
+    '心衰': '心血管', '心脏': '心血管', '血脂': '血脂异常', '肥胖': '肥胖',
+    '感冒': '上呼吸道感染', '流感': '上呼吸道感染', '发热': '发热', '咳嗽': '呼吸系统',
+    '哮喘': '呼吸系统', '慢阻肺': '呼吸系统', '肺结核': '结核', '肺炎': '呼吸系统',
+    '胃炎': '消化系统', '胃溃疡': '消化系统', '肝硬化': '肝病', '肝炎': '肝病',
+    '阑尾炎': '外科', '痔疮': '肛肠', '便秘': '消化系统', '肠炎': '消化系统',
+    '脑梗': '神经系统', '中风': '神经系统', '偏头痛': '神经系统', '癫痫': '神经系统',
+    '帕金森': '神经系统', '阿尔茨海默': '神经系统', '失眠': '精神心理', '抑郁': '精神心理',
+    '骨折': '骨科', '骨质疏松': '骨科', '关节炎': '骨科', '颈椎病': '骨科', '腰椎': '骨科',
+    '痛风': '代谢', '甲亢': '内分泌', '甲减': '内分泌', '肾病': '肾脏', '肾结石': '泌尿',
+    '尿路感染': '泌尿', '前列腺增生': '泌尿', '脱发': '皮肤科', '湿疹': '皮肤科',
+    '痤疮': '皮肤科', '银屑病': '皮肤科', '红斑狼疮': '风湿免疫', '类风湿': '风湿免疫',
+    '贫血': '血液', '过敏性鼻炎': '耳鼻喉', '近视': '眼科', '白内障': '眼科',
+    '龋齿': '口腔科', '牙周炎': '口腔科',
+}
+# 伪科学/夸大宣传：拒答时额外提示"无指南依据"
+PSEUDO_TERMS = ['碱性水', '排毒', '防癌食物', '抗癌神药', '偏方', '秘方', '保健品治',
+                '饿死癌细胞', '酸碱体质', '量子', '磁疗', '艾灸治好', '刮痧治好']
+# 超出系统能力（不是知识问题，是功能边界）
+CAPABILITY_TERMS = ['算一下生存', '做统计', '统计检验', '帮我算', '预测能活', '能活多久',
+                    '开个处方', '开药', '调药', '换药', '剂量怎么调', '做一个随访计划']
 # 与病种无关的日常话题：词面直接拒
-OFF_TOPIC = ['天气', '红烧肉', '怎么做菜', '股票', '彩票', '写诗', '编程题', '翻译']
+OFF_TOPIC = ['天气', '红烧肉', '怎么做菜', '股票', '彩票', '写诗', '编程题', '翻译', '旅游']
 
 GATE_LOW_SIM = 0.55   # 闸门放行后的兜底：向量仍低于此值且无正向词 → 拒
 
@@ -72,22 +94,50 @@ def domain_gate(question, memory_topics=None):
     比"检索完再看相似度"更省事，也更不容易被语义偶然命中的块带偏。
     多轮追问（如"那副作用呢"）没有病种词时，用会话里长期关注的主题兜底，
     避免把正常的追问误判成库外。
-    返回 (放行?, 拒答原因, 命中的词)。
+
+    返回 (放行?, 拒答原因, 命中的词, 理由码)。
+    理由码：OUT_OF_DOMAIN / NO_EVIDENCE / UNSUPPORTED / OFF_TOPIC / PSEUDO
     """
     q = question or ''
     lib_hit = next((t for t in LIB_TERMS if t in q), None)
     if lib_hit:
-        return True, '', lib_hit
+        return True, '', lib_hit, ''
+
     for t in OFF_TOPIC:
         if t in q:
-            return False, f'问题主题「{t}」不在本库覆盖范围内', t
+            return False, f'问题主题「{t}」不在本库覆盖范围内', t, 'OFF_TOPIC'
+
+    pseudo = next((t for t in PSEUDO_TERMS if t in q), None)
+    if pseudo:
+        return False, f'「{pseudo}」属于没有指南依据的说法，本库不能据此回答', pseudo, 'PSEUDO'
+
+    cap = next((t for t in CAPABILITY_TERMS if t in q), None)
+    if cap:
+        return False, ('涉及个体化诊疗或统计计算，超出本系统当前能力'
+                       '（本系统只做指南原文检索与解释）'), cap, 'UNSUPPORTED'
+
+    near = next((t for t in NEARBY_TERMS if t in q), None)
+    if near:
+        return False, f'问题涉及「{NEARBY_TERMS[near]}」，本库未收录该病种的指南', near, 'OUT_OF_DOMAIN'
+
     out_hit = next((t for t in OUT_TERMS if t in q), None)
     if out_hit:
-        return False, f'问题涉及「{OUT_TERMS[out_hit]}」，本库没有该病种的资料', out_hit
+        return False, f'问题涉及「{OUT_TERMS[out_hit]}」，本库未收录该领域的资料', out_hit, 'OUT_OF_DOMAIN'
+
     # 没有病种词：短追问且会话有主题 → 继承主题放行
     if len(q) <= 20 and memory_topics:
-        return True, '', '、'.join(list(memory_topics)[:2])
-    return True, '', ''
+        return True, '', '、'.join(list(memory_topics)[:2]), ''
+    return True, '', '', ''
+
+
+def coverage_summary():
+    """覆盖矩阵：给前端/拒答卡用的结构化说明。"""
+    return {
+        'disease': ['乳腺癌', '肺癌', '鼻咽癌', '乳腺影像（BI-RADS）'],
+        'docs': [pretty_doc(p) for p in _known_sources()],
+        'can': ['指南原文检索', '分期与分级解释', '治疗方案与适应证', '检查与随访建议'],
+        'cannot': ['个体化用药剂量调整', '预后预测', '统计推断', '本库未收录的病种'],
+    }
 
 
 def coverage_text():
@@ -360,10 +410,17 @@ class Retriever:
         return docs, metas, top_sim
 
 
-def refusal_answer(reason, hint_terms=''):
+def refusal_answer(reason, hint_terms='', code='NO_EVIDENCE'):
     """统一的拒答解释卡：为什么拒 / 覆盖什么 / 可以怎么问。"""
-    lines = [f'资料未提及：{reason}。',
-             f'本知识库覆盖：{coverage_text()}。']
+    cover = coverage_summary()
+    lines = [f'资料未提及：{reason}。']
+    if code == 'OUT_OF_DOMAIN':
+        lines.append(f'本库收录的是：{"、".join(cover["disease"])}。')
+    elif code == 'UNSUPPORTED':
+        lines.append('本系统只做指南原文检索与解释，不做个体化用药调整和统计推断。')
+    elif code == 'PSEUDO':
+        lines.append('本库只依据已收录的指南原文回答，不为没有指南依据的说法背书。')
+    lines.append(f'覆盖资料：{coverage_text()}。')
     if hint_terms:
         lines.append(f'已按会话主题「{hint_terms}」尝试检索，仍未找到匹配段落。')
     lines.append('可以把问题限定在上述病种范围内，例如“乳腺癌的内分泌治疗”“肺癌的靶向治疗”。')
@@ -378,11 +435,11 @@ def prepare(model, question, retriever, context="", memory_topics=None):
     """
     intent, intent_score = classify(model, question)
 
-    ok, gate_reason, hit = domain_gate(question, memory_topics)
+    ok, gate_reason, hit, code = domain_gate(question, memory_topics)
     if not ok:
-        return {"refused": True, "answer": refusal_answer(gate_reason),
+        return {"refused": True, "answer": refusal_answer(gate_reason, code=code),
                 "intent": intent, "intent_score": round(intent_score, 3),
-                "sources": [], "gate": hit}
+                "sources": [], "gate": hit, "reason_code": code}
 
     docs, metas, top_sim = retriever.retrieve(question, TOP_K)
 
@@ -391,15 +448,19 @@ def prepare(model, question, retriever, context="", memory_topics=None):
     if top_sim < MIN_SCORE or overlap == 0:
         reason = (f'问题与库内资料的相似度为 {top_sim:.2f}，低于阈值 {MIN_SCORE}'
                   if top_sim < MIN_SCORE else '检索到的段落与问题没有共同词汇')
-        return {"refused": True, "answer": refusal_answer(reason),
-                "intent": intent, "intent_score": round(intent_score, 3), "sources": []}
+        code = 'LOW_CONFIDENCE' if top_sim < MIN_SCORE else 'NO_EVIDENCE'
+        return {"refused": True, "answer": refusal_answer(reason, code=code),
+                "intent": intent, "intent_score": round(intent_score, 3),
+                "sources": [], "reason_code": code}
     passages = "\n".join(
         f"[{i+1}]（《{doc_name(m.get('source'))}》第 {m.get('page')} 页）{d}"
         for i, (d, m) in enumerate(zip(docs, metas))
     )
     ctx = (context.strip() + "\n\n") if context and context.strip() else ""
     prompt = PROMPT.format(intent=intent, context=ctx, passages=passages, question=question)
-    sources = [{"chunk_id": m["chunk_id"], "source": m["source"], "page": m.get("page")} for m in metas]
+    sources = [{"chunk_id": m["chunk_id"], "source": m["source"], "page": m.get("page"),
+                "preview": (d or "")[:140]}
+               for d, m in zip(docs, metas)]
     return {"refused": False, "prompt": prompt, "intent": intent,
             "intent_score": round(intent_score, 3), "sources": sources, "docs": docs}
 
@@ -544,7 +605,8 @@ def answer_stream(model, cfg, question, retriever, mode="extractive", context=""
     if mode == "extractive":
         r = extractive_answer(model, question, retriever, memory_topics=memory_topics)
         yield json.dumps({"type": "meta", "intent": r["intent"], "refused": r["refused"],
-                          "sources": r["sources"], "mode": "extractive"}, ensure_ascii=False)
+                          "sources": r["sources"], "mode": "extractive",
+                          "reason_code": r.get("reason_code")}, ensure_ascii=False)
         txt = r["answer"]
         if r["refused"]:
             yield json.dumps({"type": "token", "content": txt}, ensure_ascii=False)
@@ -556,7 +618,8 @@ def answer_stream(model, cfg, question, retriever, mode="extractive", context=""
     p = prepare(model, question, retriever, context=context, memory_topics=memory_topics)
     if p["refused"]:
         yield json.dumps({"type": "meta", "intent": p["intent"], "refused": True,
-                          "sources": [], "answer": p["answer"], "mode": "ai"}, ensure_ascii=False)
+                          "sources": [], "answer": p["answer"], "mode": "ai",
+                          "reason_code": p.get("reason_code")}, ensure_ascii=False)
         return
     yield json.dumps({"type": "meta", "intent": p["intent"], "refused": False,
                       "sources": p["sources"], "mode": "ai",
