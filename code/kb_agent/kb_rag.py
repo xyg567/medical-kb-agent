@@ -572,9 +572,28 @@ def stream_complete(cfg, messages):
 
 def stream_complete_cloud(cfg, messages):
     """OpenAI 兼容接口的流式调用,逐段 yield 增量文本。"""
-    body = {"model": cfg.model, "messages": messages, "stream": True,
-            "temperature": getattr(cfg, "temperature", 0.2),
-            "max_tokens": getattr(cfg, "max_tokens", 700)}
+    models = [cfg.model]
+    fb = getattr(cfg, "fallback_model", "")
+    if fb and fb != cfg.model:
+        models.append(fb)
+    last_err = None
+    for idx, mid in enumerate(models):
+        body = {"model": mid, "messages": messages, "stream": True,
+                "temperature": getattr(cfg, "temperature", 0.2),
+                "max_tokens": getattr(cfg, "max_tokens", 700)}
+        if getattr(cfg, "reasoning_effort", ""):
+            body["reasoning_effort"] = cfg.reasoning_effort
+        try:
+            yield from _cloud_stream_once(cfg, body)
+            return
+        except Exception as e:
+            last_err = e
+            continue
+    if last_err:
+        raise last_err
+
+
+def _cloud_stream_once(cfg, body):
     req = urllib.request.Request(
         cfg.base_url + "/chat/completions",
         data=json.dumps(body).encode("utf-8"),

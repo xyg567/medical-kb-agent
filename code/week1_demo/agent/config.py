@@ -29,6 +29,8 @@ class Config:
     session_id: str = ""
     temperature: float = 0.2      # 生成温度:医疗问答要稳,默认偏低
     max_tokens: int = 700         # 单次回答上限;提示词要求 200-350 字,留一倍余量
+    reasoning_effort: str = ""    # 推理型模型的思考档位: low / high / max(空=模型默认)
+    fallback_model: str = ""      # 主模型限流/不可用时的兜底模型
 
     @property
     def configured(self) -> bool:
@@ -82,4 +84,6 @@ def load_config(root: str) -> Config:
         session_id=session,
         temperature=float(os.environ.get("LLM_TEMPERATURE", "0.2")),
         max_tokens=int(os.environ.get("LLM_MAX_TOKENS", "700")),
+        reasoning_effort=os.environ.get("LLM_REASONING_EFFORT", "").strip(),
+        fallback_model=os.environ.get("LLM_FALLBACK_MODEL", "").strip(),
     )

@@ -37,6 +37,8 @@ class OpenAICompatLLM:
             "tool_choice": "auto",
             "temperature": 0.2,
         }
+        if getattr(self.cfg, "reasoning_effort", ""):
+            body["reasoning_effort"] = self.cfg.reasoning_effort
         req = urllib.request.Request(
             f"{self.cfg.base_url}/chat/completions",
             data=json.dumps(body).encode("utf-8"),

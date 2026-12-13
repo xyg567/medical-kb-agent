@@ -271,7 +271,7 @@ else{curId=sessions[0].id;renderSessions();if(sessions[0].msgs.length)switchSess
 
 function toggleMode(){mode=mode==='extractive'?'ai':'extractive';
  document.getElementById('modeBtn').textContent=mode==='extractive'?'📄 摘录':'🧠 AI总结';}
-function md(t){return t.replace(/\\*\\*([^*]+)\\*\\*/g,'<b>$1</b>').replace(/^\\s*-\\s+(.+)$/gm,'• $1')}
+function md(t){return t.replace(/^\\s*#{1,6}\\s*(.+)$/gm,'<b>$1</b>').replace(/\\*\\*([^*]+)\\*\\*/g,'<b>$1</b>').replace(/^\\s*[-*]\\s+(.+)$/gm,'• $1')}
 function cite(t){return md(t).replace(/\\[(\\d+)\\]/g,'<sup class="c" data-i="$1">[$1]</sup>')}
 const RC={OUT_OF_DOMAIN:'域外问题',LOW_CONFIDENCE:'置信不足',NO_EVIDENCE:'无支撑证据',UNSUPPORTED:'超出能力',PSEUDO:'无指南依据',OFF_TOPIC:'无关话题'};
 let curSources=[];
