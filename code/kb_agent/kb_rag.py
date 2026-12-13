@@ -42,6 +42,71 @@ MIN_SCORE = 0.40      # 向量相似度低于它 → 拒答
 INTENT_FLOOR = 0.45   # 分类置信低于它 → 开放问题
 COLLECTION = 'medkb'
 
+# ---------------------------------------------------------------- 领域闸门
+# 库内覆盖的病种/文档主题（正向词表）：命中即放行
+LIB_TERMS = [
+    '乳腺癌', '乳腺', 'BI-RADS', '乳腺影像', '钼靶', '乳腺超声',
+    '肺癌', '肺结节', '非小细胞', '小细胞肺癌',
+    '鼻咽癌', '鼻咽', 'NPC',
+]
+# 明确不在本库范围的高发病种（负向词表）：命中且无正向词 → 直接拒答
+OUT_TERMS = {
+    '肝癌': '肝癌', '肝硬化': '肝病', '糖尿病': '糖尿病', '血糖': '糖尿病',
+    '高血压': '高血压', '血压': '高血压', '冠心病': '心血管', '心梗': '心血管',
+    '心肌梗死': '心血管', '心律失常': '心血管', '心衰': '心血管',
+    '感冒': '上呼吸道感染', '流感': '上呼吸道感染', '发热': '发热',
+    '胃炎': '消化系统', '胃溃疡': '消化系统', '阑尾炎': '外科',
+    '脑梗': '神经系统', '中风': '神经系统', '偏头痛': '神经系统',
+    '骨折': '骨科', '痛风': '代谢', '甲亢': '内分泌', '肾病': '肾脏',
+    '哮喘': '呼吸系统', '脱发': '皮肤科', '湿疹': '皮肤科',
+}
+# 与病种无关的日常话题：词面直接拒
+OFF_TOPIC = ['天气', '红烧肉', '怎么做菜', '股票', '彩票', '写诗', '编程题', '翻译']
+
+GATE_LOW_SIM = 0.55   # 闸门放行后的兜底：向量仍低于此值且无正向词 → 拒
+
+
+def domain_gate(question, memory_topics=None):
+    """检索前的领域闸门：先判断题在不在库的覆盖范围内。
+
+    比"检索完再看相似度"更省事，也更不容易被语义偶然命中的块带偏。
+    多轮追问（如"那副作用呢"）没有病种词时，用会话里长期关注的主题兜底，
+    避免把正常的追问误判成库外。
+    返回 (放行?, 拒答原因, 命中的词)。
+    """
+    q = question or ''
+    lib_hit = next((t for t in LIB_TERMS if t in q), None)
+    if lib_hit:
+        return True, '', lib_hit
+    for t in OFF_TOPIC:
+        if t in q:
+            return False, f'问题主题「{t}」不在本库覆盖范围内', t
+    out_hit = next((t for t in OUT_TERMS if t in q), None)
+    if out_hit:
+        return False, f'问题涉及「{OUT_TERMS[out_hit]}」，本库没有该病种的资料', out_hit
+    # 没有病种词：短追问且会话有主题 → 继承主题放行
+    if len(q) <= 20 and memory_topics:
+        return True, '', '、'.join(list(memory_topics)[:2])
+    return True, '', ''
+
+
+def coverage_text():
+    docs = sorted({pretty_doc(p) for p in _known_sources()})
+    return '、'.join(f'《{d}》' for d in docs) if docs else '当前库'
+
+
+_KNOWN_DOCS = []
+
+
+def _known_sources():
+    return _KNOWN_DOCS
+
+
+def set_known_sources(sources):
+    """kb_web / 评测脚本启动时把库里的文档名注册进来，用于生成覆盖范围说明。"""
+    global _KNOWN_DOCS
+    _KNOWN_DOCS = sorted({str(s) for s in sources})
+
 INTENTS = {
     '症状':    ['乳腺癌的症状有哪些', '鼻咽癌有什么临床表现', '肺癌早期症状'],
     '治疗':    ['乳腺癌怎么治疗', '鼻咽癌的治疗方案', '肺癌的靶向治疗'],
@@ -53,15 +118,16 @@ INTENTS = {
 
 PROMPT = """你是"医学知识库"的问答助手。只能依据【资料】里的内容回答,不得使用资料以外的知识。
 写作要求:
-1. 先用一句话给结论,再用 2-4 个要点展开,总字数 200-350。
-2. 每个要点末尾标注来源编号,如 [1];多个来源写 [1][3]。
+1. 第一句给结论,然后用 2-4 个要点展开,总字数 200-350。
+2. 每个要点末尾标注来源编号,如 [1];多个来源按升序写 [1][3]。
 3. 资料不足以回答时,直接写"资料未提及",并说明缺什么信息。
 4. 不写资料里没有的剂量、数值、药名;不确定就写"资料未明确"。
-5. 不用 Markdown 表格,不用一级标题。
+5. 使用规范医学术语,缩写首次出现时给出中文全称,例如"HLA(人类白细胞抗原)"。
+6. 不用 Markdown 表格,不用一级标题。
 
 当前问题类型:{intent}
 
-【资料】
+{context}【资料】
 {passages}
 
 【问题】{question}
@@ -74,11 +140,25 @@ def doc_name(source):
     return re.sub(r'_p\d{3}$', '', str(source))
 
 
+def pretty_doc(source):
+    """用于展示的书名：去掉页码与扫描件编号，压缩空白。"""
+    name = doc_name(source)
+    name = re.sub(r'_\d{6,}$', '', name)          # 扫描件尾部编号
+    name = re.sub(r'\s+', ' ', name).strip()
+    return name
+
+
 _CITE = re.compile(r'\[(\d+)\]')
 
 
+def _sort_cite_group(m):
+    """[5][1] → [1][5]；重复编号去重。"""
+    nums = sorted({int(x) for x in _CITE.findall(m.group(0))})
+    return ''.join(f'[{n}]' for n in nums)
+
+
 def validate_citations(text, n_passages):
-    """去掉指向不存在资料的 [n],并在整段没有任何引用时给出提示。
+    """去掉指向不存在资料的 [n],规整引用编号顺序,并在整段没有任何引用时给出提示。
 
     大模型偶尔会写 [6] 这种资料里没有的编号,或者一个引用都不标。
     这两种情况都会破坏"可溯源",所以在返回前统一校验一次。
@@ -88,6 +168,7 @@ def validate_citations(text, n_passages):
     bad = {int(x) for x in _CITE.findall(text) if not 1 <= int(x) <= n_passages}
     for b in sorted(bad, reverse=True):
         text = text.replace(f"[{b}]", "")
+    text = re.sub(r'(?:\[\d+\]){2,}', _sort_cite_group, text)
     text = re.sub(r"[ \t]+\n", "\n", text).strip()
     stated_missing = ("未提及" in text) or ("资料未明确" in text)
     if text and n_passages and not _CITE.search(text) and not stated_missing:
@@ -250,6 +331,7 @@ class Retriever:
         self.metas = data["metadatas"]
         self.id_to_idx = {m["chunk_id"]: i for i, m in enumerate(self.metas)}
         self.bm25 = BM25Index(self.docs)
+        set_known_sources([m["source"] for m in self.metas])   # 供拒答解释生成"覆盖范围"
 
     def retrieve(self, question, top_k=TOP_K, hybrid=True):
         q_vec = self.model.encode([question], normalize_embeddings=True)[0].tolist()
@@ -278,32 +360,53 @@ class Retriever:
         return docs, metas, top_sim
 
 
-def prepare(model, question, retriever):
-    """分类 + 检索 + 拒答判定 + 拼 prompt(不调大模型)。answer 与 answer_stream 共用。"""
+def refusal_answer(reason, hint_terms=''):
+    """统一的拒答解释卡：为什么拒 / 覆盖什么 / 可以怎么问。"""
+    lines = [f'资料未提及：{reason}。',
+             f'本知识库覆盖：{coverage_text()}。']
+    if hint_terms:
+        lines.append(f'已按会话主题「{hint_terms}」尝试检索，仍未找到匹配段落。')
+    lines.append('可以把问题限定在上述病种范围内，例如“乳腺癌的内分泌治疗”“肺癌的靶向治疗”。')
+    return '\n'.join(lines)
+
+
+def prepare(model, question, retriever, context="", memory_topics=None):
+    """分类 + 闸门 + 检索 + 拒答判定 + 拼 prompt(不调大模型)。answer 与 answer_stream 共用。
+
+    context: 三层记忆拼出的上下文块(长期关注 + 中期摘要 + 最近对话),为空表示首轮。
+    memory_topics: 该会话长期关注的主题,用于追问时继承领域。
+    """
     intent, intent_score = classify(model, question)
+
+    ok, gate_reason, hit = domain_gate(question, memory_topics)
+    if not ok:
+        return {"refused": True, "answer": refusal_answer(gate_reason),
+                "intent": intent, "intent_score": round(intent_score, 3),
+                "sources": [], "gate": hit}
+
     docs, metas, top_sim = retriever.retrieve(question, TOP_K)
 
     q_bigrams = _bigrams(question)
     overlap = sum(1 for d in docs if q_bigrams & _bigrams(d))
     if top_sim < MIN_SCORE or overlap == 0:
-        reason = (f"最高相似度 {top_sim:.2f} 低于阈值 {MIN_SCORE}"
-                  if top_sim < MIN_SCORE else "检索到的段落与问题无共同词")
-        return {"refused": True,
-                "answer": f"资料未提及({reason}。\n本知识库覆盖:乳腺癌/肺癌/鼻咽癌指南、BI-RADS 图谱。",
+        reason = (f'问题与库内资料的相似度为 {top_sim:.2f}，低于阈值 {MIN_SCORE}'
+                  if top_sim < MIN_SCORE else '检索到的段落与问题没有共同词汇')
+        return {"refused": True, "answer": refusal_answer(reason),
                 "intent": intent, "intent_score": round(intent_score, 3), "sources": []}
     passages = "\n".join(
         f"[{i+1}]（《{doc_name(m.get('source'))}》第 {m.get('page')} 页）{d}"
         for i, (d, m) in enumerate(zip(docs, metas))
     )
-    prompt = PROMPT.format(intent=intent, passages=passages, question=question)
+    ctx = (context.strip() + "\n\n") if context and context.strip() else ""
+    prompt = PROMPT.format(intent=intent, context=ctx, passages=passages, question=question)
     sources = [{"chunk_id": m["chunk_id"], "source": m["source"], "page": m.get("page")} for m in metas]
     return {"refused": False, "prompt": prompt, "intent": intent,
             "intent_score": round(intent_score, 3), "sources": sources, "docs": docs}
 
 
-def extractive_answer(model, question, retriever):
+def extractive_answer(model, question, retriever, memory_topics=None):
     """摘录模式:不用大模型,直接返回检索到的原文段落 + 页码出处。零成本、零内存、绝不编造。"""
-    p = prepare(model, question, retriever)
+    p = prepare(model, question, retriever, memory_topics=memory_topics)
     if p["refused"]:
         return {"answer": p["answer"], "intent": p["intent"], "intent_score": p["intent_score"],
                 "refused": True, "sources": []}
@@ -316,8 +419,8 @@ def extractive_answer(model, question, retriever):
             "refused": False, "sources": p["sources"]}
 
 
-def answer(model, llm, question, retriever):
-    p = prepare(model, question, retriever)
+def answer(model, llm, question, retriever, context="", memory_topics=None):
+    p = prepare(model, question, retriever, context=context, memory_topics=memory_topics)
     if p["refused"]:
         return {"answer": p["answer"], "intent": p["intent"],
                 "intent_score": p["intent_score"], "refused": True, "sources": []}
@@ -436,10 +539,10 @@ def stream_complete_cloud(cfg, messages):
             continue
 
 
-def answer_stream(model, cfg, question, retriever, mode="extractive"):
+def answer_stream(model, cfg, question, retriever, mode="extractive", context="", memory_topics=None):
     """流式回答。mode=extractive:摘录模式(无模型);mode=ai:大模型生成。"""
     if mode == "extractive":
-        r = extractive_answer(model, question, retriever)
+        r = extractive_answer(model, question, retriever, memory_topics=memory_topics)
         yield json.dumps({"type": "meta", "intent": r["intent"], "refused": r["refused"],
                           "sources": r["sources"], "mode": "extractive"}, ensure_ascii=False)
         txt = r["answer"]
@@ -450,7 +553,7 @@ def answer_stream(model, cfg, question, retriever, mode="extractive"):
                 yield json.dumps({"type": "token", "content": txt[i:i + 14]}, ensure_ascii=False)
         yield json.dumps({"type": "done"}, ensure_ascii=False)
         return
-    p = prepare(model, question, retriever)
+    p = prepare(model, question, retriever, context=context, memory_topics=memory_topics)
     if p["refused"]:
         yield json.dumps({"type": "meta", "intent": p["intent"], "refused": True,
                           "sources": [], "answer": p["answer"], "mode": "ai"}, ensure_ascii=False)
@@ -465,7 +568,7 @@ def answer_stream(model, cfg, question, retriever, mode="extractive"):
     text = "".join(parts).strip()
     if not text:
         # 云端与本地都不可用:退回摘录,至少让用户拿到可核对的原文
-        r = extractive_answer(model, question, retriever)
+        r = extractive_answer(model, question, retriever, memory_topics=memory_topics)
         fallback = "（AI 服务暂不可用，已切换为原文摘录）\n\n" + r["answer"]
         yield json.dumps({"type": "token", "content": fallback}, ensure_ascii=False)
         yield json.dumps({"type": "final", "text": fallback, "citations_ok": False,

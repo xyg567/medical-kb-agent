@@ -14,10 +14,13 @@ import sys
 import time
 import re
 import json
+import uuid
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+PROJ = os.path.abspath(os.path.join(ROOT, '..', '..'))
 sys.path.insert(0, ROOT)
 import kb_rag  # noqa: E402
+import memory  # noqa: E402
 
 from flask import Flask, request, jsonify, send_from_directory, Response  # noqa: E402
 
@@ -143,6 +146,7 @@ function metaLine(m){m=m||{};let s='意图:<b>'+(m.intent||'?')+'</b>';
  if(m.mode==='ai')s+=' · <span class="ai">AI 生成</span>';
  else if(m.mode==='extractive')s+=' · 原文';
  if(m.refused)s+=' · 拒答';
+ if(m.memory&&m.memory.turns)s+=' · 记忆 '+m.memory.turns+' 轮';
  if(m.elapsed!=null)s+=' · '+m.elapsed+'s';
  return '<div class="meta">'+s+'</div>'}
 function toast(s){const t=document.getElementById('toast');t.textContent=s;t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
@@ -166,7 +170,7 @@ async function ask(){if(busy)return;const q=document.getElementById('q').value.t
  document.getElementById('hero').style.display='none';
  add('user',md(q));document.getElementById('q').value='';busy=true;t0=Date.now();
  const w=add('bot','<span class="spin"></span>检索中…');
- let txt='',meta=null,kgans=null;
+ let txt='',meta=null,kgans=null,memInfo=null;
  try{
   const ctrl=new AbortController();const to=setTimeout(()=>ctrl.abort(),90000);
   const r=await fetch('/ask/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,history:hist,mode:mode}),signal:ctrl.signal});
@@ -180,14 +184,16 @@ async function ask(){if(busy)return;const q=document.getElementById('q').value.t
     else if(ev.type==='meta'){meta=ev;if(ev.refused)txt=ev.answer||'';
       w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+metaLine(ev)+(ev.refused?cite(ev.answer||''):'<span class="spin"></span>生成中…')}
     else if(ev.type==='token'){txt+=ev.content;w.innerHTML=(kgans?'<div class="kg"><b>图谱精确检索</b><br>'+md(kgans)+'</div>':'')+metaLine(meta||{})+cite(txt)+'<span class="cursor"></span>'}
-    else if(ev.type==='final'){txt=ev.text}
+    else if(ev.type==='final'){txt=ev.text;if(ev.memory)memInfo=ev.memory}
    }
   }
   if(!meta&&!txt){w.innerHTML='<span style="color:#f87171">服务无响应，请重试（或先 Ctrl+F5）</span>';busy=false;return}
+  if(memInfo&&meta)meta.memory=memInfo;
   renderBot(w,meta,txt,kgans,((Date.now()-t0)/1000).toFixed(1));
   hist.push({role:'user',content:q},{role:'assistant',content:txt});if(hist.length>6)hist=hist.slice(-6);
  }catch(e){w.innerHTML='<span style="color:#f87171">请求失败：'+(e&&e.name==='AbortError'?'超时，请重试':e)+'</span>'}busy=false}
-function wipe(){hist=[];document.getElementById('chat').innerHTML='';document.getElementById('hero').style.display='block';}
+function wipe(){hist=[];document.getElementById('chat').innerHTML='';document.getElementById('hero').style.display='block';
+ fetch('/memory',{method:'DELETE'}).then(()=>toast('已清空对话与记忆')).catch(()=>{});}
 async function up(){const f=document.getElementById('f');if(!f||!f.files[0])return;
  const fd=new FormData();fd.append('file',f.files[0]);toast('上传解析中…（OCR 可能较久）');
  try{const r=await fetch('/upload',{method:'POST',body:fd});const j=await r.json();
@@ -262,28 +268,104 @@ def ask_stream():
     data = request.get_json(force=True)
     question = str(data.get('question', '')).strip()[:500]
     history = data.get('history') or []
+    sid = str(data.get('sid') or request.cookies.get('sid') or '').strip()[:64] or uuid.uuid4().hex[:16]
     if not question:
         return jsonify({'error': 'EMPTY_QUESTION'}), 400
     mode = data.get('mode') or 'extractive'
     if mode not in ('extractive', 'ai'):
         mode = 'extractive'
+    # 三层记忆：取出该会话的上下文（长期关注 + 中期摘要 + 最近原话）
+    mem = memory.load(PROJ, sid)
+    ctx = memory.summary_block(mem)
     # 摘录模式纯检索,绝不调大模型(零等待);只有 AI 模式才做追问改写
     q = kb_rag.rewrite(MODEL, LLM, question, history) if (mode == 'ai' and history) else question
     kg = kb_rag.kg_ask(q)
 
     def gen():
+        answer_parts = []
+        refused = False
         try:
             if kg:
                 yield 'data: ' + json.dumps({"type": "kg", "answer": kg["answer"]},
                                             ensure_ascii=False) + '\n\n'
-            for evt in kb_rag.answer_stream(MODEL, CFG, q, RETRIEVER, mode=mode):
+            for evt in kb_rag.answer_stream(MODEL, CFG, q, RETRIEVER, mode=mode,
+                                            context=ctx,
+                                            memory_topics=list(mem.get("topics", {}))):
+                obj = json.loads(evt)
+                if obj.get("type") == "meta":
+                    refused = bool(obj.get("refused"))
+                    if refused:
+                        answer_parts.append(obj.get("answer") or "")
+                elif obj.get("type") in ("token", "final"):
+                    answer_parts.append(obj.get("text") or obj.get("content") or "")
+                if obj.get("type") == "final":
+                    memory.add_turn(mem, "user", question)
+                    memory.add_turn(mem, "assistant", obj.get("text") or "")
+                    memory.bump_topics(mem, question)
+                    # 中期记忆：累积到上限时把早期对话压成摘要
+                    if memory.should_summarize(mem) and LLM is not None:
+                        try:
+                            sp = memory.build_summary_prompt(mem)
+                            if sp:
+                                rep = LLM.complete([{"role": "user", "content": sp}], tools=[])
+                                memory.after_summary(mem, rep.get("content") or "")
+                        except Exception:
+                            pass
+                    memory.save(PROJ, sid, mem)
+                    obj["memory"] = {"turns": len(mem["turns"]),
+                                     "has_summary": bool(mem.get("summary")),
+                                     "topics": list(mem.get("topics", {}))[:4]}
+                    evt = json.dumps(obj, ensure_ascii=False)
                 yield 'data: ' + evt + '\n\n'
         except Exception as e:
             yield 'data: ' + json.dumps({"type": "token", "content": f"\n[流式异常:{e}]"},
                                         ensure_ascii=False) + '\n\n'
             yield 'data: ' + json.dumps({"type": "done"}, ensure_ascii=False) + '\n\n'
-    return Response(gen(), mimetype='text/event-stream',
+        finally:
+            if refused and answer_parts:
+                memory.add_turn(mem, "user", question)
+                memory.add_turn(mem, "assistant", "".join(answer_parts))
+                memory.bump_topics(mem, question)
+                memory.save(PROJ, sid, mem)
+
+    resp = Response(gen(), mimetype='text/event-stream',
                     headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+    resp.set_cookie('sid', sid, max_age=60 * 60 * 24 * 30)
+    return resp
+
+
+@app.route('/memory', methods=['GET', 'DELETE'])
+def memory_current():
+    """当前会话（浏览器 cookie 里的 sid）的记忆概览 / 清空。"""
+    sid = str(request.cookies.get('sid') or '').strip()[:64]
+    if not sid:
+        return jsonify({'turns': 0, 'summary': '', 'topics': {}, 'context': ''})
+    if request.method == 'DELETE':
+        memory.clear(PROJ, sid)
+        return jsonify({'ok': True, 'cleared': True})
+    mem = memory.load(PROJ, sid)
+    return jsonify({
+        'sid': sid,
+        'turns': len(mem.get('turns', [])),
+        'summary': mem.get('summary', ''),
+        'topics': mem.get('topics', {}),
+        'context': memory.summary_block(mem),
+    })
+
+
+@app.route('/memory/<sid>', methods=['GET', 'DELETE'])
+def memory_api(sid):
+    if request.method == 'DELETE':
+        memory.clear(PROJ, sid)
+        return jsonify({'ok': True, 'cleared': True})
+    mem = memory.load(PROJ, sid)
+    return jsonify({
+        'sid': sid,
+        'turns': len(mem.get('turns', [])),
+        'summary': mem.get('summary', ''),
+        'topics': mem.get('topics', {}),
+        'context': memory.summary_block(mem),
+    })
 
 
 @app.route('/page/<path:source>/<int:page>')
