@@ -146,6 +146,17 @@ sup.c{color:#7dd3fc;font-size:10px;padding:0 1px}
 #tip .x{color:#94a3b8}
 sup.c{cursor:pointer}
 sup.c:hover{color:#fff;background:#1d4ed8;border-radius:3px}
+/* 证据缩略图 */
+.thumbs{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.thumbs img{width:58px;height:80px;object-fit:cover;border-radius:4px;border:1px solid var(--line);cursor:zoom-in;opacity:.85;background:#fff}
+.thumbs img:hover{opacity:1;border-color:var(--accent)}
+/* 侧栏语料分布 */
+#viz{padding:10px 12px 14px;border-top:1px solid var(--line)}
+.vt{font-size:11px;color:#64748b;margin-bottom:8px;letter-spacing:.03em}
+.vb{display:flex;align-items:center;gap:6px;font-size:10.5px;color:#94a3b8;margin:5px 0}
+.vb span{flex:0 0 50px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vb i{height:6px;background:linear-gradient(90deg,#1d4ed8,#38bdf8);border-radius:3px;min-width:4px}
+.vb em{font-style:normal;color:#64748b;margin-left:auto}
 </style></head><body>
 <header><h1>🏥 医疗知识库 · 智能问答</h1><span class="badge" id="stat">加载中…</span><span id="aiTag">AI 检测中…</span>
 <button class="ghost" onclick="wipe()" style="margin-left:auto">新对话</button></header>
@@ -153,6 +164,7 @@ sup.c:hover{color:#fff;background:#1d4ed8;border-radius:3px}
 <aside id="side">
  <div class="sh"><span>历史会话</span><button id="newBtn" onclick="wipe()">+ 新对话</button></div>
  <div id="sessList"></div>
+ <div id="viz"></div>
 </aside>
 <div id="main">
 <div id="hero">
@@ -243,9 +255,11 @@ function showTip(el,s){
    '<div class="x" style="margin-top:6px">点击查看原页</div>';
  const r=el.getBoundingClientRect();
  tip.style.display='block';
- const w=Math.min(360,tip.offsetWidth);
+ const w=Math.min(360,tip.offsetWidth), h=tip.offsetHeight;
  tip.style.left=Math.max(8,Math.min(r.left-20,innerWidth-w-16))+'px';
- tip.style.top=(r.bottom+8)+'px';
+ // 下方空间不足时向上展开，避免被视口裁掉
+ const below=innerHeight-r.bottom-12;
+ tip.style.top=(below>h? r.bottom+8 : Math.max(8,r.top-h-8))+'px';
 }
 function hideTip(){document.getElementById('tip').style.display='none'}
 function bindCite(w,srcs){
@@ -285,7 +299,15 @@ function renderBot(w,meta,text,kgans,elapsed){
   meta.sources.forEach(x=>{const a=document.createElement('span');a.className='src';
    a.textContent='第'+(x.page||'?')+'页 · '+shortDoc(x.source);a.title=x.source;
    a.onclick=()=>openPage(x.source,x.page);s.appendChild(a)});
-  w.appendChild(s)}
+  w.appendChild(s);
+  // 原文页缩略图：让"证据"是可见的图，而不只是一个页码
+  const t=document.createElement('div');t.className='thumbs';
+  meta.sources.slice(0,4).forEach(x=>{const im=document.createElement('img');
+   im.src='/page/'+encodeURIComponent(x.source)+'/'+x.page;im.loading='lazy';
+   im.alt='第'+(x.page||'?')+'页 · '+shortDoc(x.source);
+   im.title='第'+(x.page||'?')+'页 · '+shortDoc(x.source);
+   im.onclick=()=>openPage(x.source,x.page);t.appendChild(im)});
+  w.appendChild(t)}
  bindCite(w,(meta&&meta.sources)||[]);
  const c=document.createElement('span');c.className='copy';c.textContent='复制';
  c.onclick=()=>{navigator.clipboard.writeText(text||'');toast('已复制')};w.appendChild(c);
@@ -343,6 +365,13 @@ async function refreshStat(){
   const names=Object.keys(j.domains||{});
   const doms=document.getElementById('domains');
   if(doms&&names.length){doms.innerHTML=names.map(k=>'<span class="dom">'+k+' · '+j.domains[k]+' 块</span>').join('')}
+  const vz=document.getElementById('viz');
+  if(vz&&j.domains){
+   const ent=Object.entries(j.domains).sort((a,b)=>b[1]-a[1]);
+   const max=Math.max(1,...ent.map(e=>e[1]));
+   vz.innerHTML='<div class="vt">语料分布</div>'+ent.map(([k,v])=>
+     '<div class="vb"><span title="'+k+'">'+k+'</span><i style="width:'+Math.max(6,Math.round(v/max*88))+'%"></i><em>'+v+'</em></div>').join('');
+  }
   const hs=document.getElementById('heroStat');
   if(hs){hs.textContent='已收录 '+j.sources+' 份资料、'+j.docs+' 个可溯源片段'+(names.length?'，覆盖 '+names.join(' / '):'')+'；支持上传新 PDF（文字版秒解析，扫描版自动 OCR）'}
  }catch(e){}}
